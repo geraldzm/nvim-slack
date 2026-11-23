@@ -1,29 +1,31 @@
 local M = {}
 local uv = vim.loop
 
--- HTTP client with better error handling
-function M.curl(opts)
-  -- Try to use plenary if available
-  local has_plenary, plenary = pcall(require, 'plenary.curl')
-  if has_plenary then
-    local res = plenary.post(opts.url, {
-      headers = opts.headers,
-      body = opts.data,
-      timeout = opts.timeout or 5000,
-    })
+-- Curl config line for one header. The value is escaped so it cannot break out
+-- of the quoted config string, and the line is passed on stdin (-K -), not argv.
+function M.curl_config_header(name, value)
+  local escaped = tostring(value):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('[%c]', '')
+  return string.format('header = "%s: %s"', name, escaped)
+end
 
-    if opts.callback then
-      opts.callback({
-        status = res.status,
-        headers = res.headers,
-        body = res.body,
-        error = res.status == 0 and 'Connection failed' or nil
-      })
+local function curl_config_body(headers)
+  local lines = {}
+  if headers then
+    for key, value in pairs(headers) do
+      table.insert(lines, M.curl_config_header(key, value))
     end
-    return
   end
+  if #lines == 0 then
+    return '\n'
+  end
+  return table.concat(lines, '\n') .. '\n'
+end
 
-  -- Fallback to curl command
+-- HTTP client. plenary.curl is not used: it places every header on the curl
+-- argv as -H, which would expose the Authorization bearer to another local
+-- user. Headers are curl config on stdin (-K -) whether or not plenary is
+-- installed.
+function M.curl(opts)
   local cmd = { 'curl', '-s', '-w', '\n%{http_code}' }
 
   -- Method
@@ -32,12 +34,12 @@ function M.curl(opts)
     table.insert(cmd, opts.method)
   end
 
-  -- Headers
+  -- Headers go to curl's stdin config. They must not be process arguments.
+  local config_body = nil
   if opts.headers then
-    for key, value in pairs(opts.headers) do
-      table.insert(cmd, '-H')
-      table.insert(cmd, string.format('%s: %s', key, value))
-    end
+    table.insert(cmd, '-K')
+    table.insert(cmd, '-')
+    config_body = curl_config_body(opts.headers)
   end
 
   -- Data
@@ -49,8 +51,8 @@ function M.curl(opts)
   -- URL must be last
   table.insert(cmd, opts.url)
 
-  -- Execute curl synchronously for now
-  local result = vim.fn.system(cmd)
+  -- Execute curl synchronously for now. config_body is stdin, not argv.
+  local result = vim.fn.system(cmd, config_body)
   local exit_code = vim.v.shell_error
 
   if exit_code ~= 0 then

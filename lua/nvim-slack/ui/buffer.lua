@@ -253,6 +253,45 @@ function M.refresh_channels()
   end)
 end
 
+-- Sidebar label for a group DM. A shared name prefix must not be the only
+-- visible text: keep the tail of the normalized name and the channel id.
+local function mpim_row_label(channel)
+  local full = '@' .. (channel.name_normalized or channel.name or 'group')
+  local shown = full
+  if #shown > 25 then
+    shown = '...' .. shown:sub(-19)
+  end
+  if channel.id and channel.id ~= '' then
+    shown = shown .. ' ' .. channel.id
+  end
+  return shown
+end
+
+-- Open-view title for a group DM. This is the full label, not a constant.
+local function mpim_header(channel)
+  local full = '@' .. (channel.name_normalized or channel.name or 'group')
+  if channel.id and channel.id ~= '' then
+    return full .. ' ' .. channel.id
+  end
+  return full
+end
+
+-- Direct-message title. Includes the unique handle from get_display_name.
+local function im_title(channel, users)
+  if channel.user then
+    return users.get_display_name(channel.user)
+  end
+  return 'direct'
+end
+
+-- Keep the end of a label so a unique handle in parentheses is not cut off.
+local function fit_keep_tail(label, limit)
+  if #label <= limit then
+    return label
+  end
+  return '...' .. label:sub(-(limit - 3))
+end
+
 -- Render channel list
 function M.render_channels()
   if not state.channels_buf or not vim.api.nvim_buf_is_valid(state.channels_buf) then
@@ -276,18 +315,17 @@ function M.render_channels()
 
     local name = channel.name
     if channel.is_im then
-      -- Use get_display_name to get proper user display name
+      -- Use get_display_name so the unique handle survives a shared full name.
       local username = channel.user and users.get_display_name(channel.user) or 'direct'
-      name = '@' .. username
+      name = fit_keep_tail('@' .. username, 40)
     elseif channel.is_mpim then
-      name = '@' .. (channel.name_normalized or 'group')
+      name = mpim_row_label(channel)
     else
       name = '#' .. name
-    end
-
-    -- Truncate long names
-    if #name > 25 then
-      name = name:sub(1, 22) .. '...'
+      -- Truncate long public and private channel names. Group DMs are handled above.
+      if #name > 25 then
+        name = name:sub(1, 22) .. '...'
+      end
     end
 
     local line = prefix .. name
@@ -361,9 +399,9 @@ function M.render_messages()
   -- Header
   local channel_name = state.current_channel.name
   if state.current_channel.is_im then
-    channel_name = 'Direct Message'
+    channel_name = im_title(state.current_channel, users)
   elseif state.current_channel.is_mpim then
-    channel_name = 'Group Message'
+    channel_name = mpim_header(state.current_channel)
   else
     channel_name = '#' .. channel_name
   end
@@ -817,7 +855,9 @@ function M.render_thread()
   -- Header
   local channel_name = state.current_channel.name or 'channel'
   if state.current_channel.is_im then
-    channel_name = 'Direct Message'
+    channel_name = im_title(state.current_channel, users)
+  elseif state.current_channel.is_mpim then
+    channel_name = mpim_header(state.current_channel)
   else
     channel_name = '#' .. channel_name
   end

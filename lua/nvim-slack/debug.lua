@@ -12,17 +12,21 @@ function M.test_connection()
 
   vim.notify('Testing connection with token: ' .. token:sub(1, 10) .. '...', vim.log.levels.INFO)
 
-  -- Test curl command directly with auth.test endpoint
+  -- Headers are curl config on stdin (-K -), not process arguments.
+  local utils = require('nvim-slack.utils')
   local cmd = {
     'curl', '-s', '-w', '\n%{http_code}',
     '-X', 'POST',
-    '-H', 'Authorization: Bearer ' .. token,
-    '-H', 'Content-Type: application/x-www-form-urlencoded',
-    'https://slack.com/api/auth.test'
+    '-K', '-',
+    'https://slack.com/api/auth.test',
   }
+  local curl_config = utils.curl_config_header('Authorization', 'Bearer ' .. token)
+      .. '\n'
+      .. utils.curl_config_header('Content-Type', 'application/x-www-form-urlencoded')
+      .. '\n'
 
   vim.notify('Running curl command...', vim.log.levels.INFO)
-  local result = vim.fn.system(cmd)
+  local result = vim.fn.system(cmd, curl_config)
   local exit_code = vim.v.shell_error
 
   vim.notify('Exit code: ' .. exit_code, vim.log.levels.INFO)

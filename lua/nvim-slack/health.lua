@@ -49,13 +49,9 @@ function M.check()
     health.report_info('Not connected to Slack (run :SlackConnect)')
   end
 
-  -- Check optional dependencies
-  local has_plenary = pcall(require, 'plenary')
-  if has_plenary then
-    health.report_ok('plenary.nvim found (optional)')
-  else
-    health.report_info('plenary.nvim not found (optional, for enhanced HTTP)')
-  end
+  -- plenary.curl is intentionally unused. It would place Authorization on
+  -- the curl process arguments.
+  health.report_ok('HTTP client keeps request headers off the curl argument list')
 end
 
 return M

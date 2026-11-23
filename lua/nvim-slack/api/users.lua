@@ -72,12 +72,15 @@ end
 function M.get_display_name(user_id)
   if user_cache[user_id] then
     local user = user_cache[user_id]
-    -- Prioritize display_name, then real_name, then name (username)
-    local display = user.display_name and user.display_name ~= "" and user.display_name
-        or user.real_name and user.real_name ~= "" and user.real_name
-        or user.name and user.name ~= "" and user.name
-        or user_id
-    return clean_username(display)
+    -- Full name is not unique. Always keep the Slack handle or the user id.
+    local handle = (type(user.name) == 'string' and user.name ~= '') and user.name or user_id
+    local full = (type(user.display_name) == 'string' and user.display_name ~= '') and user.display_name
+        or (type(user.real_name) == 'string' and user.real_name ~= '') and user.real_name
+        or nil
+    if full and full ~= handle then
+      return clean_username(full) .. ' (' .. clean_username(handle) .. ')'
+    end
+    return clean_username(handle)
   end
 
   -- If not in cache, try to fetch it asynchronously for future use

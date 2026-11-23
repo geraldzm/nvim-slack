@@ -20,7 +20,7 @@ A Neovim plugin for interacting with Slack directly from your editor.
 
 ### Optional Dependencies
 
-- [plenary.nvim](https://github.com/nvim-lua/plenary.nvim) - Recommended for better HTTP handling
+- `curl` sends request headers on its stdin config, including when plenary.nvim is installed. plenary.curl is not used for HTTP.
 
 ## Installation
 
@@ -29,9 +29,6 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 ```lua
 {
   'albertopfp/nvim-slack',
-  dependencies = {
-    'nvim-lua/plenary.nvim', -- Optional but recommended
-  },
   config = function()
     require('nvim-slack').setup({
       token = 'xapp-1-YOUR-APP-TOKEN'
