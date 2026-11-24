@@ -294,7 +294,7 @@ function M.setup_input_buffer()
   -- Window options
   if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
     vim.api.nvim_set_option_value('number', false, { win = state.input_win })
-    vim.api.nvim_set_option_value('relativenumber', false, { win = state.input_win })
+    vim.api.nvim_set_option_value('relativenumber', true, { win = state.input_win })
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.input_win })
     vim.api.nvim_set_option_value('wrap', false, { win = state.input_win })
     vim.api.nvim_set_option_value('winfixheight', true, { win = state.input_win })
