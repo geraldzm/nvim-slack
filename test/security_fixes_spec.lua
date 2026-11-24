@@ -420,9 +420,15 @@ line('mpim_rows_differ=true')
 local function header_for(channel, message)
   state.current_channel = channel
   state.messages = message and { message } or {}
+  state.view_mode = 'channel'
+  state.thread_parent = nil
   ui.render_messages()
   local lines = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
-  return lines[1] or '', lines
+  local bar = ''
+  if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
+    bar = vim.api.nvim_get_option_value('winbar', { win = state.messages_win })
+  end
+  return bar, lines
 end
 
 local msg = { type = 'message', user = 'U_MALLORY', text = 'hello', ts = '1700000000.000100' }

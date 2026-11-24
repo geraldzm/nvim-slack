@@ -166,6 +166,8 @@ All keybindings work in normal mode unless specified otherwise.
 | `q` | Close Slack |
 | `i` or `I` | Jump to input area |
 
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `b` leaves the thread.
+
 #### Messages View (right pane)
 | Key | Action |
 |-----|--------|

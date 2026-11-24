@@ -156,6 +156,21 @@ if not shown:find('hello', 1, true) then
 end
 line('finder_opens_chat=true')
 
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.view_mode = 'thread'
+state.thread_parent = { ts = '1.000', user = 'U_ZED', text = 'parent snippet here' }
+state.thread_messages = {
+  { type = 'message', user = 'U_ZED', text = 'parent snippet here', ts = '1.000' },
+  { type = 'message', user = 'U_ZED', text = 'reply body', ts = '2.000' },
+}
+ui.render_thread()
+local bar = vim.api.nvim_get_option_value('winbar', { win = state.messages_win })
+line('WINBAR ' .. bar)
+if not bar:find('#alpha', 1, true) or not bar:find('parent snippet here', 1, true) or not bar:find('›', 1, true) then
+  fail('location bar is missing the channel or the thread: ' .. bar)
+end
+line('location_bar=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
