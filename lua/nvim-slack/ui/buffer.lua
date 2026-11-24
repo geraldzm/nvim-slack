@@ -46,6 +46,7 @@ local state = {
   current_channel = nil,
   messages = {},
   message_timestamps = {}, -- Store timestamps for each message line
+  message_records = {}, -- One entry per rendered message, with edit anchors.
   thread_messages = {},
   thread_parent = nil,
 
@@ -231,10 +232,16 @@ function M.setup_message_buffer()
     vim.api.nvim_set_option_value('winbar', '%#SlackLocation# Slack', { win = state.messages_win })
   end
 
-  vim.api.nvim_create_autocmd('CursorMoved', {
+  vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
     buffer = buf,
     callback = function()
       M.sync_selected_message()
+    end,
+  })
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
+    buffer = buf,
+    callback = function()
+      M.guard_message_edits()
     end,
   })
 
@@ -269,11 +276,16 @@ function M.setup_message_buffer()
   vim.keymap.set('n', 'e', function()
     require('nvim-slack.ui.reactions').open()
   end, opts)
-  vim.keymap.set('n', '<CR>', function() M.open_thread() end, opts)
+  vim.keymap.set('n', '<CR>', function()
+    if not M.save_message_edit() then
+      M.open_thread()
+    end
+  end, opts)
   vim.keymap.set('n', 'n', function() M.go_back() end, opts)
-  -- The chat is not editable. Typing starts in the composer.
-  for _, key in ipairs({ 'i', 'a', 'I', 'A', 'o', 'O', '<Insert>' }) do
-    vim.keymap.set('n', key, function() M.focus_input() end, opts)
+  -- Own messages are edited here. Anyone else's text still jumps to the composer.
+  local edit_keys = { i = 'i', a = 'a', I = 'I', A = 'A', o = 'o', O = 'O', ['<Insert>'] = 'insert' }
+  for key, how in pairs(edit_keys) do
+    vim.keymap.set('n', key, function() M.begin_message_edit(how) end, opts)
   end
 end
 
@@ -674,8 +686,11 @@ local function append_message(lines, marks, msg, users, opts)
   if #text_lines == 0 then
     text_lines = { '' }
   end
+  local shown = {}
+  local body_start = #lines + 1
   for _, text in ipairs(text_lines) do
     local formatted, spans = display_text(text)
+    table.insert(shown, formatted)
     local body = '    ' .. formatted
     table.insert(lines, body)
     if text ~= '' then
@@ -684,6 +699,7 @@ local function append_message(lines, marks, msg, users, opts)
       mark_mentions(marks, brow, body, 4, spans)
     end
   end
+  local body_end = math.max(body_start, #lines)
 
   if msg.reactions and #msg.reactions > 0 then
     local emoji_helper = require('nvim-slack.emoji')
@@ -702,6 +718,7 @@ local function append_message(lines, marks, msg, users, opts)
   end
 
   table.insert(lines, '')
+  return body_start, body_end, table.concat(shown, '\n')
 end
 
 -- Line number in the channel buffer -> index into state.channels.
@@ -787,6 +804,306 @@ function M.open_channel()
 end
 
 -- Refresh messages for current channel.
+local function edit_ns()
+  return vim.api.nvim_create_namespace('slack_edit')
+end
+
+local function extmark_pos(id, details)
+  local buf = state.messages_buf
+  if not buf or not id or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local ok, pos = pcall(vim.api.nvim_buf_get_extmark_by_id, buf, edit_ns(), id, details and { details = true } or {})
+  if not ok or type(pos) ~= 'table' or pos[1] == nil then
+    return nil
+  end
+  return pos
+end
+
+-- 0-based start inclusive, 0-based end exclusive.
+local function body_bounds(rec)
+  local pos = extmark_pos(rec and rec.body_mark, true)
+  if not pos or not pos[3] or pos[3].end_row == nil then
+    return nil
+  end
+  return pos[1], pos[3].end_row
+end
+
+local function body_text(rec)
+  local start_row, end_row = body_bounds(rec)
+  if not start_row then
+    return nil
+  end
+  local lines = vim.api.nvim_buf_get_lines(state.messages_buf, start_row, end_row, false)
+  local parts = {}
+  for _, line in ipairs(lines) do
+    table.insert(parts, (line:gsub('^    ', '', 1)))
+  end
+  return table.concat(parts, '\n')
+end
+
+function M.message_dirty()
+  for _, rec in ipairs(state.message_records or {}) do
+    if rec.mine and rec.body_mark then
+      local text = body_text(rec)
+      if text and text ~= rec.display then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function remember_message(msg, header_line, body_start, body_end, display)
+  local me = require('nvim-slack.api').get_user_info().user_id
+  local rec = {
+    ts = msg.ts,
+    user = msg.user,
+    text = msg.text,
+    display = display,
+    mine = me ~= nil and msg.user == me,
+    header_line = header_line,
+    body_start = body_start,
+    body_end = body_end,
+    reactions = msg.reactions,
+    thread_ts = msg.thread_ts,
+    reply_count = msg.reply_count,
+  }
+  table.insert(state.message_records, rec)
+  state.message_timestamps[header_line] = rec
+end
+
+-- 0-based start inclusive, exclusive end. Saved so a rejected edit can put the
+-- marks back after the live ones have moved.
+local function body_range(rec)
+  if rec.saved_body then
+    return rec.saved_body[1], rec.saved_body[2]
+  end
+  if rec.mine and rec.body_start and rec.body_end then
+    return rec.body_start - 1, rec.body_end
+  end
+end
+
+local function header_row_of(rec)
+  if rec.header_row then
+    return rec.header_row
+  end
+  return rec.header_line - 1
+end
+
+local function place_edit_marks(buf)
+  local ns = edit_ns()
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  state.edit_lock = {}
+  local editable = {}
+  local line_count = vim.api.nvim_buf_line_count(buf)
+  for _, rec in ipairs(state.message_records or {}) do
+    local header = header_row_of(rec)
+    if header >= 0 and header < line_count then
+      rec.header_mark = vim.api.nvim_buf_set_extmark(buf, ns, header, 0, {})
+    end
+    local start_row, end_row = body_range(rec)
+    if rec.mine and start_row and end_row and start_row >= 0 and start_row < line_count then
+      end_row = math.min(end_row, line_count)
+      -- The start stays on the first body line when that line is replaced.
+      -- The end follows a new line opened below the last body line.
+      local ok, id = pcall(vim.api.nvim_buf_set_extmark, buf, ns, start_row, 0, {
+        right_gravity = false,
+        end_row = end_row,
+        end_col = 0,
+        end_right_gravity = true,
+      })
+      if ok then
+        rec.body_mark = id
+        for row = start_row + 1, end_row do
+          editable[row] = true
+        end
+      end
+    end
+  end
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  for i, text in ipairs(lines) do
+    if not editable[i] then
+      local id = vim.api.nvim_buf_set_extmark(buf, ns, i - 1, 0, { right_gravity = true })
+      state.edit_lock[id] = text
+    end
+  end
+end
+
+local function capture_edit_state()
+  local buf = state.messages_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  state.good_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  for _, rec in ipairs(state.message_records or {}) do
+    local pos = extmark_pos(rec.header_mark, false)
+    if pos then
+      rec.header_row = pos[1]
+    end
+    if rec.mine and rec.body_mark then
+      local start_row, end_row = body_bounds(rec)
+      if start_row then
+        rec.saved_body = { start_row, end_row }
+      end
+    end
+  end
+end
+
+local function restore_message_snapshot()
+  local buf = state.messages_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) or not state.good_lines then
+    return
+  end
+  state.restoring = true
+  vim.api.nvim_set_option_value('modifiable', true, { buf = buf })
+  local win = state.messages_win
+  local cursor = nil
+  if win and vim.api.nvim_win_is_valid(win) then
+    cursor = vim.api.nvim_win_get_cursor(win)
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, state.good_lines)
+  place_edit_marks(buf)
+  if cursor and win and vim.api.nvim_win_is_valid(win) then
+    local count = vim.api.nvim_buf_line_count(buf)
+    local line = math.max(1, math.min(cursor[1], count))
+    local text = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+    local col = math.min(cursor[2], #text)
+    pcall(vim.api.nvim_win_set_cursor, win, { line, col })
+  end
+  state.restoring = false
+  M.sync_selected_message()
+end
+
+local function anchor_messages(buf)
+  for _, rec in ipairs(state.message_records or {}) do
+    rec.header_row = rec.header_line - 1
+    rec.saved_body = nil
+    if rec.mine and rec.body_start and rec.body_end then
+      rec.saved_body = { rec.body_start - 1, rec.body_end }
+    end
+  end
+  place_edit_marks(buf)
+  capture_edit_state()
+end
+
+local function record_header(rec)
+  local pos = extmark_pos(rec.header_mark, false)
+  if pos then
+    return pos[1] + 1
+  end
+  return rec.header_line
+end
+
+local function own_body_at(line)
+  for _, rec in ipairs(state.message_records or {}) do
+    if rec.mine then
+      local start_row, end_row = body_bounds(rec)
+      if start_row and line >= start_row + 1 and line <= end_row then
+        return rec
+      end
+    end
+  end
+end
+
+function M.begin_message_edit(how)
+  M.sync_selected_message()
+  local rec = state.selected_message
+  if not rec or not rec.mine or not rec.body_mark then
+    M.focus_input()
+    return
+  end
+  local start_row, end_row = body_bounds(rec)
+  local win = state.messages_win
+  if not start_row or not win or not vim.api.nvim_win_is_valid(win) then
+    M.focus_input()
+    return
+  end
+  local buf = state.messages_buf
+  vim.api.nvim_set_option_value('modifiable', true, { buf = buf })
+  local cur = vim.api.nvim_win_get_cursor(win)
+  local first = start_row + 1
+  local last = math.max(first, end_row)
+  local function place(line, col)
+    local text = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+    vim.api.nvim_win_set_cursor(win, { line, math.min(col, #text) })
+  end
+  if cur[1] < first or cur[1] > last then
+    place(first, 4)
+  elseif how == 'I' then
+    place(cur[1], 4)
+  end
+  if how == 'a' then
+    vim.cmd('normal! a')
+  elseif how == 'A' or how == 'insert' then
+    vim.cmd('startinsert!')
+  elseif how == 'o' then
+    vim.cmd('normal! o')
+  elseif how == 'O' then
+    vim.cmd('normal! O')
+  else
+    vim.cmd('startinsert')
+  end
+end
+
+function M.guard_message_edits()
+  if state.rendering or state.restoring or not state.edit_lock then
+    return
+  end
+  local buf = state.messages_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  for id, expected in pairs(state.edit_lock) do
+    local pos = extmark_pos(id, false)
+    local line = pos and vim.api.nvim_buf_get_lines(buf, pos[1], pos[1] + 1, false)[1]
+    if line ~= expected then
+      -- Undo does not restore this change: it is still the open undo block.
+      restore_message_snapshot()
+      vim.notify('You can only edit your own messages', vim.log.levels.WARN)
+      return
+    end
+  end
+  capture_edit_state()
+end
+
+-- Saves the signed-in user's message when its text changed. Returns false
+-- when there is nothing to update, so Enter can still open the thread.
+function M.save_message_edit()
+  M.sync_selected_message()
+  local rec = state.selected_message
+  if not rec or not rec.mine or not rec.body_mark then
+    return false
+  end
+  local text = body_text(rec)
+  if not text or text == rec.display then
+    return false
+  end
+  local channel = state.current_channel and state.current_channel.id
+  if not channel or not rec.ts then
+    return false
+  end
+  local ts = rec.ts
+  require('nvim-slack.api.chat').update(channel, ts, text, function(_, error)
+    if error then
+      vim.notify('Failed to update message: ' .. error, vim.log.levels.ERROR)
+      return
+    end
+    local list = state.view_mode == 'thread' and state.thread_messages or state.messages
+    for _, msg in ipairs(list or {}) do
+      if msg.ts == ts then
+        msg.text = text
+      end
+    end
+    if state.view_mode == 'thread' and state.thread_parent then
+      M.refresh_thread({ force = true })
+    else
+      M.refresh_messages({ force = true })
+    end
+  end)
+  return true
+end
+
 -- A later call skips the history request and the buffer rebuild when the
 -- newest loaded timestamp is unchanged. Pass force to fetch again.
 -- :e on the chat. Same fetch as r: the thread when one is open, otherwise the channel.
@@ -807,6 +1124,9 @@ function M.refresh_messages(opts)
   local channel_id = state.current_channel.id
   local known = state.fresh_history[channel_id]
   local already_shown = state.buffer_view == 'channel' and state.buffer_channel_id == channel_id
+  if M.message_dirty() and not opts.force then
+    return
+  end
   if not opts.force and already_shown and known ~= nil then
     return
   end
@@ -825,10 +1145,13 @@ function M.refresh_messages(opts)
       return
     end
 
+    if M.message_dirty() and not opts.force then
+      return
+    end
     state.fresh_history[channel_id] = newest_ts(messages)
     state.messages = messages
     state.loaded_channel_id = channel_id
-    M.render_messages()
+    M.render_messages({ ignore_edits = opts.force })
   end)
 end
 
@@ -843,6 +1166,9 @@ function M.refresh_thread(opts)
   local key = state.current_channel.id .. '\0' .. tostring(thread_ts)
   local known = state.fresh_thread[key]
   local already_shown = state.buffer_view == 'thread' and state.buffer_thread_key == key
+  if M.message_dirty() and not opts.force then
+    return
+  end
   if not opts.force and already_shown and known ~= nil then
     return
   end
@@ -860,11 +1186,14 @@ function M.refresh_thread(opts)
       return
     end
 
+    if M.message_dirty() and not opts.force then
+      return
+    end
     state.fresh_thread[key] = newest_ts(messages)
     state.thread_messages = messages
     state.loaded_thread_key = key
     state.view_mode = 'thread'
-    M.render_thread()
+    M.render_thread({ ignore_edits = opts.force })
   end)
 end
 
@@ -914,8 +1243,9 @@ function M.sync_selected_message()
   local line = vim.api.nvim_win_get_cursor(win)[1]
   local best_line = nil
   local best = nil
-  for start_line, info in pairs(state.message_timestamps) do
-    if start_line <= line and (not best_line or start_line > best_line) then
+  for _, info in ipairs(state.message_records or {}) do
+    local start_line = record_header(info)
+    if start_line and start_line <= line and (not best_line or start_line > best_line) then
       best_line = start_line
       best = info
     end
@@ -924,6 +1254,8 @@ function M.sync_selected_message()
   if best_line then
     state.message_cursor = best_line
   end
+  local in_own_body = own_body_at(line) ~= nil
+  vim.api.nvim_set_option_value('modifiable', in_own_body, { buf = state.messages_buf })
   local last = vim.api.nvim_buf_line_count(state.messages_buf)
   state.follow_bottom = line >= last
   M.highlight_selected_message()
@@ -938,6 +1270,9 @@ function M.render_messages(opts)
   if not state.current_channel then
     return
   end
+  if M.message_dirty() and not opts.ignore_edits then
+    return
+  end
 
   local saved = saved_message_view()
   state.rendering = true
@@ -947,27 +1282,20 @@ function M.render_messages(opts)
   local marks = {}
   local users = require('nvim-slack.api.users')
   state.message_timestamps = {}
+  state.message_records = {}
 
   -- The channel and thread stay in the window bar, so this buffer can scroll
   -- without losing the place.
   M.update_location_bar()
 
   -- Messages
-  for i, msg in ipairs(state.messages) do
+  for _, msg in ipairs(state.messages) do
     if msg.type == 'message' and not msg.subtype then
       local message_start_line = #lines + 1
-      state.message_timestamps[message_start_line] = {
-        ts = msg.ts,
-        user = msg.user,
-        text = msg.text,
-        index = i,
-        reactions = msg.reactions,
-        thread_ts = msg.thread_ts,
-        reply_count = msg.reply_count,
-      }
-      append_message(lines, marks, msg, users, {
+      local body_start, body_end, display = append_message(lines, marks, msg, users, {
         show_replies = true,
       })
+      remember_message(msg, message_start_line, body_start, body_end, display)
     end
   end
 
@@ -975,6 +1303,7 @@ function M.render_messages(opts)
     lines = { '' }
   end
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
+  anchor_messages(state.messages_buf)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
   apply_marks(state.messages_buf, 'slack_messages', marks)
 
@@ -991,6 +1320,7 @@ function M.render_messages(opts)
   else
     restore_message_view(saved)
   end
+  M.sync_selected_message()
   M.resolve_missing_mentions()
 end
 
@@ -1228,6 +1558,9 @@ function M.render_thread(opts)
   if not state.current_channel then
     return
   end
+  if M.message_dirty() and not opts.ignore_edits then
+    return
+  end
 
   local saved = saved_message_view()
   state.rendering = true
@@ -1237,6 +1570,7 @@ function M.render_thread(opts)
   local marks = {}
   local users = require('nvim-slack.api.users')
   state.message_timestamps = {}
+  state.message_records = {}
 
   M.update_location_bar()
 
@@ -1244,16 +1578,10 @@ function M.render_thread(opts)
   for i, msg in ipairs(state.thread_messages) do
     if msg.type == 'message' then
       local message_start_line = #lines + 1
-      state.message_timestamps[message_start_line] = {
-        ts = msg.ts,
-        user = msg.user,
-        text = msg.text,
-        index = i,
-        reactions = msg.reactions,
-      }
-      append_message(lines, marks, msg, users, {
+      local body_start, body_end, display = append_message(lines, marks, msg, users, {
         original = i == 1,
       })
+      remember_message(msg, message_start_line, body_start, body_end, display)
     end
   end
 
@@ -1261,6 +1589,7 @@ function M.render_thread(opts)
     lines = { '' }
   end
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
+  anchor_messages(state.messages_buf)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
   apply_marks(state.messages_buf, 'slack_messages', marks)
 
@@ -1280,6 +1609,7 @@ function M.render_thread(opts)
   else
     restore_message_view(saved)
   end
+  M.sync_selected_message()
   M.resolve_missing_mentions()
 end
 
@@ -1293,7 +1623,7 @@ function M.go_back()
     state.is_thread_reply = false
     state.selected_message = nil
     state.follow_bottom = true
-    M.render_messages()
+    M.render_messages({ ignore_edits = true })
   end
 end
 

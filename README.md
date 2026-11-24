@@ -168,7 +168,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
 | `n` | Leave a thread and return to the channel |
-| `i`, `a`, `I`, `A`, `o`, `O` | Move to the composer and start typing |
+| `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
 | `:e` | Reload this chat from Slack |
 | `q` | Close Slack |
@@ -178,16 +178,19 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 |-----|--------|
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
-| `<Enter>` | View thread (opens thread view for any message) |
+| `<Enter>` | Update your message when you changed it. Otherwise open the thread |
+
+Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter, to send the update. Enter on a message you did not change opens its thread. Other people's messages stay as they are.
 
 #### Thread View
 | Key | Action |
 |-----|--------|
 | `j`/`k` | Move down or up one line |
-| `i`, `a`, `I`, `A`, `o`, `O` | Move to the composer and start typing |
+| `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `n` | Go back to channel view |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `<Enter>` | Update your message when you changed it. Otherwise open the thread |
 | `r` or `:e` | Reload this thread from Slack |
 | `q` | Close Slack |
 

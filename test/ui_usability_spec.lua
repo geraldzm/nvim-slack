@@ -727,6 +727,198 @@ if not removed then
 end
 line('reaction_picker=true')
 
+local function chat_lines()
+  return vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+end
+
+local function line_with(fragment)
+  for i, row in ipairs(chat_lines()) do
+    if row:find(fragment, 1, true) then
+      return i
+    end
+  end
+end
+
+local own_text = "the lab notes are in the bundle\n`pack notes into one file`"
+local other_text = 'How large is the bundle?'
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.thread_messages = {}
+state.follow_bottom = false
+state.messages = {
+  {
+    type = 'message',
+    user = 'U_SELF',
+    text = own_text,
+    ts = '4.000',
+    reactions = { { name = 'eyes', count = 1, users = { 'U_ZED' } } },
+  },
+  { type = 'message', user = 'U_ZED', text = other_text, ts = '5.000' },
+}
+ui.render_messages({ ignore_edits = true })
+vim.api.nvim_set_current_win(state.messages_win)
+
+local cr = vim.fn.maparg('<CR>', 'n', false, true)
+if cr.buffer ~= 1 then
+  fail('enter is not mapped on the chat')
+end
+local insert_cr = vim.fn.maparg('<CR>', 'i', false, true)
+if insert_cr.buffer == 1 then
+  fail('enter while typing updates the message instead of inserting a line')
+end
+
+local own_line = line_with('the lab notes are in the bundle')
+local other_line = line_with(other_text)
+if not own_line or not other_line then
+  fail('edit fixture did not render: ' .. table.concat(chat_lines(), ' | '))
+end
+
+vim.api.nvim_win_set_cursor(state.messages_win, { own_line, 4 })
+ui.sync_selected_message()
+if not vim.api.nvim_get_option_value('modifiable', { buf = state.messages_buf }) then
+  fail('own message is not editable')
+end
+local seen_edit = call_set()
+if ui.save_message_edit() then
+  fail('enter updated a message that did not change')
+end
+for _, body in ipairs(new_calls(seen_edit)) do
+  if body:find('chat.update', 1, true) then
+    fail('unchanged message called chat.update')
+  end
+end
+
+vim.api.nvim_win_set_cursor(state.messages_win, { other_line, 4 })
+ui.sync_selected_message()
+if vim.api.nvim_get_option_value('modifiable', { buf = state.messages_buf }) then
+  fail("someone else's message is editable")
+end
+if ui.save_message_edit() then
+  fail("enter updated someone else's message")
+end
+
+vim.api.nvim_win_set_cursor(state.messages_win, { own_line, 4 })
+ui.sync_selected_message()
+vim.api.nvim_buf_set_lines(state.messages_buf, own_line - 1, own_line, false, {
+  '    the lab notes cover the relevant runs',
+})
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+if not ui.message_dirty() then
+  fail('edited message was not dirty')
+end
+local drafted = table.concat(chat_lines(), '\n')
+ui.render_messages()
+if table.concat(chat_lines(), '\n') ~= drafted then
+  fail('refresh wiped an unsaved edit')
+end
+
+local their_row = line_with(other_text)
+if not their_row then
+  fail('could not find the other message after editing')
+end
+vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
+vim.api.nvim_buf_set_lines(state.messages_buf, their_row - 1, their_row, false, { '    CHANGED' })
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+local after_guard = table.concat(chat_lines(), '\n')
+if after_guard:find('CHANGED', 1, true) then
+  fail("edit of someone else's message stuck: " .. after_guard)
+end
+if not after_guard:find('the lab notes cover', 1, true) then
+  fail('rejecting an edit wiped the draft: ' .. after_guard)
+end
+if not after_guard:find(other_text, 1, true) then
+  fail("someone else's message was not restored")
+end
+
+own_line = line_with('the lab notes cover')
+if not own_line then
+  fail('edited line disappeared')
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { own_line, 4 })
+ui.sync_selected_message()
+seen_edit = call_set()
+if not ui.save_message_edit() then
+  fail('enter did not update the edited message')
+end
+if state.view_mode ~= 'channel' then
+  fail('updating a message opened the thread')
+end
+local function saw_update(calls, encoded)
+  for _, body in ipairs(calls) do
+    if body:find('chat.update', 1, true)
+        and body:find(encoded, 1, true)
+        and body:find('ts=4.000', 1, true)
+        and body:find('channel=C_ALPHA', 1, true)
+        and not body:find('How%20large', 1, true)
+        and not body:find('%20%20%20%20traces', 1, true) then
+      return true
+    end
+  end
+end
+local encoded = 'the%20lab%20notes%20cover%20the%20relevant%20runs%0A%60pack%20notes%20into%20one%20file%60'
+if not saw_update(new_calls(seen_edit), encoded) then
+  fail('chat.update payload was wrong: ' .. table.concat(new_calls(seen_edit), '\n---\n'))
+end
+
+state.view_mode = 'thread'
+state.thread_parent = { ts = '4.000', user = 'U_SELF', text = own_text }
+state.thread_messages = {
+  { type = 'message', user = 'U_SELF', text = own_text, ts = '4.000' },
+  { type = 'message', user = 'U_ZED', text = other_text, ts = '5.000' },
+}
+state.follow_bottom = false
+ui.render_thread({ ignore_edits = true })
+vim.api.nvim_set_current_win(state.messages_win)
+local command_line = line_with('pack notes into one file')
+if not command_line then
+  fail('thread did not render the message body')
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { command_line, 4 })
+ui.sync_selected_message()
+local edit_insert = false
+local edit_cmd = vim.cmd
+vim.cmd = setmetatable({}, {
+  __call = function(_, command)
+    if type(command) == 'string' and command:find('startinsert', 1, true) then
+      edit_insert = true
+    end
+    return edit_cmd(command)
+  end,
+  __index = edit_cmd,
+})
+ui.begin_message_edit('i')
+vim.cmd = edit_cmd
+if vim.api.nvim_get_current_win() ~= state.messages_win then
+  fail('editing your own message jumped to the composer')
+end
+if not edit_insert then
+  fail('editing your own message did not start insert')
+end
+vim.cmd('stopinsert')
+ui.begin_message_edit('o')
+vim.cmd('stopinsert')
+local opened = vim.api.nvim_win_get_cursor(state.messages_win)[1]
+vim.api.nvim_buf_set_lines(state.messages_buf, opened - 1, opened, false, { '    sent in the annex too' })
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+if not table.concat(chat_lines(), '\n'):find('sent in the annex too', 1, true) then
+  fail('a new line in your message was rejected')
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { opened, 4 })
+ui.sync_selected_message()
+seen_edit = call_set()
+if not ui.save_message_edit() then
+  fail('enter did not update the thread message')
+end
+if state.view_mode ~= 'thread' then
+  fail('updating a thread message left the thread')
+end
+local thread_encoded = 'the%20lab%20notes%20are%20in%20the%20bundle%0A%60pack%20notes%20into%20one%20file%60%0Asent%20in%20the%20annex%20too'
+if not saw_update(new_calls(seen_edit), thread_encoded) then
+  fail('thread chat.update payload was wrong: ' .. table.concat(new_calls(seen_edit), '\n---\n'))
+end
+line('message_edit=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
