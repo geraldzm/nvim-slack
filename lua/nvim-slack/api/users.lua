@@ -156,6 +156,24 @@ function M.get_display_name(user_id)
   return format_display(user, user_id)
 end
 
+-- What Slack shows inside an @mention: display name, then handle, then real name.
+function M.mention_label(user_id)
+  local user = user_cache[user_id]
+  if not user then
+    return nil
+  end
+  local profile = profile_of(user)
+  local label = nonempty(profile.display_name)
+      or nonempty(user.display_name)
+      or nonempty(user.name)
+      or nonempty(user.real_name)
+      or nonempty(profile.real_name)
+  if not label then
+    return nil
+  end
+  return clean_username(label)
+end
+
 -- Get a shorter name for compact display (username preferred over real name)
 function M.get_username(user_id)
   local user = user_cache[user_id]
@@ -169,6 +187,84 @@ function M.get_username(user_id)
       or nonempty(user.real_name)
       or user_id
   return clean_username(username)
+end
+
+-- People the composer can mention. Specials are first, then display name.
+function M.mention_candidates()
+  local items = {
+    { id = '!here', label = 'here', handle = 'here', menu = 'notify the channel' },
+    { id = '!channel', label = 'channel', handle = 'channel', menu = 'notify the channel' },
+    { id = '!everyone', label = 'everyone', handle = 'everyone', menu = 'notify everyone' },
+  }
+  for id, user in pairs(user_cache) do
+    if user.deleted ~= true then
+      local label = M.mention_label(id)
+      local handle = clean_username(nonempty(user.name) or id)
+      if label and handle then
+        local menu = handle
+        if label:lower() == handle:lower() then
+          local profile = profile_of(user)
+          local real = nonempty(user.real_name) or nonempty(profile.real_name)
+          menu = real and clean_username(real) or handle
+        end
+        table.insert(items, {
+          id = id,
+          label = label,
+          handle = handle,
+          menu = menu,
+        })
+      end
+    end
+  end
+  table.sort(items, function(a, b)
+    local a_special = a.id:sub(1, 1) == '!'
+    local b_special = b.id:sub(1, 1) == '!'
+    if a_special ~= b_special then
+      return a_special
+    end
+    return a.label:lower() < b.label:lower()
+  end)
+  return items
+end
+
+-- Map a typed @name to one Slack id. Ambiguous names stay unresolved.
+-- @here, @channel, and @everyone always win over a person with that handle.
+function M.mention_index()
+  local by_key = {}
+  local function put(key, id)
+    local existing = by_key[key]
+    if existing == nil or existing == id then
+      by_key[key] = id
+    else
+      by_key[key] = false
+    end
+  end
+  local candidates = M.mention_candidates()
+  for _, candidate in ipairs(candidates) do
+    if candidate.id:sub(1, 1) ~= '!' then
+      put(candidate.handle:lower(), candidate.id)
+      if not candidate.label:match('%s') then
+        put(candidate.label:lower(), candidate.id)
+      end
+    end
+  end
+  for _, candidate in ipairs(candidates) do
+    if candidate.id:sub(1, 1) == '!' then
+      by_key[candidate.label:lower()] = candidate.id
+    end
+  end
+  return by_key
+end
+
+function M.resolve_mention(query)
+  if type(query) ~= 'string' or query == '' then
+    return nil
+  end
+  local id = M.mention_index()[query:lower()]
+  if id == nil or id == false then
+    return nil
+  end
+  return id
 end
 
 -- Clear user cache

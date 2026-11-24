@@ -96,10 +96,120 @@ function M.escape_text(text)
   })
 end
 
+-- Slack sends mentions as <@U123>, not as @name. Replace those references.
+-- Missing user ids are returned so the caller can look them up and redraw.
+function M.format_references(text, channel_name)
+  if type(text) ~= 'string' or text == '' then
+    return text or '', {}
+  end
+  local users = require('nvim-slack.api.users')
+  local missing = {}
+  local seen = {}
+
+  local function user_token(id, label)
+    local name = users.mention_label(id)
+    if not name then
+      if not seen[id] then
+        seen[id] = true
+        table.insert(missing, id)
+      end
+      if type(label) == 'string' and label ~= '' then
+        name = label:gsub('^@', '')
+      else
+        name = id
+      end
+    end
+    return '@' .. name
+  end
+
+  -- Byte spans of @mentions and #channels in the result. A display name can
+  -- contain spaces, so the highlighter cannot stop at the first word.
+  local parts = {}
+  local spans = {}
+  local len = 0
+  local function add(chunk, mention)
+    if not chunk or chunk == '' then
+      return
+    end
+    if mention then
+      table.insert(spans, { len, len + #chunk })
+    end
+    parts[#parts + 1] = chunk
+    len = len + #chunk
+  end
+
+  local function replace_inner(inner)
+    local id, label = inner:match('^@([UWB][A-Za-z0-9_]+)|(.+)$')
+    if id then
+      return user_token(id, label), true
+    end
+    id = inner:match('^@([UWB][A-Za-z0-9_]+)$')
+    if id then
+      return user_token(id), true
+    end
+    local channel_id, name = inner:match('^#([CDG][A-Za-z0-9_]+)|(.+)$')
+    if channel_id then
+      return '#' .. name, true
+    end
+    channel_id = inner:match('^#([CDG][A-Za-z0-9_]+)$')
+    if channel_id then
+      local found = channel_name and channel_name(channel_id) or nil
+      return '#' .. (found or channel_id), true
+    end
+    local group = inner:match('^!subteam%^[A-Za-z0-9_]+|(@?.+)$')
+    if group then
+      if group:sub(1, 1) == '@' then
+        return group, true
+      end
+      return '@' .. group, true
+    end
+    if inner == '!here' or inner == '!channel' or inner == '!everyone' then
+      return '@' .. inner:sub(2), true
+    end
+    -- <url|label> hides the address behind the label. Keep the address.
+    local url = inner:match('^(https?://[^|]+)|.+$') or inner:match('^(https?://[^|]+)$')
+    if url then
+      return url, false
+    end
+    local mail = inner:match('^mailto:([^|]+)|.+$') or inner:match('^mailto:([^|]+)$')
+    if mail then
+      return mail, false
+    end
+    return nil
+  end
+
+  local i = 1
+  while i <= #text do
+    local lt = text:find('<', i, true)
+    if not lt then
+      add(text:sub(i), false)
+      break
+    end
+    if lt > i then
+      add(text:sub(i, lt - 1), false)
+    end
+    local gt = text:find('>', lt + 1, true)
+    if not gt then
+      add(text:sub(lt), false)
+      break
+    end
+    local replaced, is_mention = replace_inner(text:sub(lt + 1, gt - 1))
+    if replaced == nil then
+      add(text:sub(lt, gt), false)
+    else
+      add(replaced, is_mention)
+    end
+    i = gt + 1
+  end
+
+  return table.concat(parts), missing, spans
+end
+
 -- Parse Slack's mrkdwn format
 function M.parse_mrkdwn(text)
-  -- Basic conversion of Slack markdown to plain text
-  local result = text
+  -- References first. The generic angle-bracket pass used to turn
+  -- <@U123> into @U123 before the name lookup could see it.
+  local result = M.format_references(text)
 
   -- Bold: *text* -> text
   result = result:gsub('%*([^%*]+)%*', '%1')
@@ -112,21 +222,6 @@ function M.parse_mrkdwn(text)
 
   -- Code: `text` -> text
   result = result:gsub('`([^`]+)`', '%1')
-
-  -- Links: <url|text> -> text
-  result = result:gsub('<[^|>]+|([^>]+)>', '%1')
-
-  -- Links without text: <url> -> url
-  result = result:gsub('<([^>]+)>', '%1')
-
-  -- User mentions: <@U12345> -> @user
-  result = result:gsub('<@(U%w+)>', function(user_id)
-    -- In real implementation, resolve user name
-    return '@user'
-  end)
-
-  -- Channel mentions: <#C12345|channel> -> #channel
-  result = result:gsub('<#C%w+|([^>]+)>', '#%1')
 
   return result
 end

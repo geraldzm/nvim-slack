@@ -148,25 +148,19 @@ require('nvim-slack').setup({
 All keybindings work in normal mode unless specified otherwise.
 
 #### Navigation Between Panes
-| Key | Action | From |
-|-----|--------|------|
-| `h` | Move to channel list | Messages pane |
-| `l` | Move to messages/open channel | Channel list |
-| `i` | Jump to input area | Any pane |
-| `<Esc>` | Go back to messages | Input pane |
+The channel list, the chat, and the composer are ordinary Neovim windows, same as `:vsplit` and `:split`. Move with the keys you already use for splits. With vim-tmux-navigator that is `<Ctrl-h>`, `<Ctrl-j>`, `<Ctrl-k>`, and `<Ctrl-l>` in normal mode.
+
+The direction is relative to the window you are in. From the chat, left moves to the channel list. From the channel list, left again leaves Neovim and selects the tmux pane on the left when there is one. The same rule applies down from the composer and right from the chat. `h`, `j`, `k`, and `l` stay inside the current pane. `n` in the chat leaves a thread.
 
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
-| `/` | Fuzzy-find a channel. Arrows move, `<Enter>` opens that chat, `<Esc>` closes |
-| `j` | Move down to next channel |
-| `k` | Move up to previous channel |
-| `<Enter>` or `l` | Open selected channel |
+| `/` | Fuzzy-find a channel. Arrows move the cursor, `<Enter>` opens that chat, `<Esc>` closes |
+| `<Enter>` or `l` | Open the channel on the cursor line |
 | `r` | Refresh channel list |
 | `q` | Close Slack |
-| `i` or `I` | Jump to input area |
 
-The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `b` leaves the thread.
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. The chat shows relative line numbers.
 
 #### Messages View (right pane)
 | Key | Action |
@@ -174,27 +168,28 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `j` | Move down one line |
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
-| `h` | Go back to channel list |
+| `n` | Leave a thread and return to the channel |
+| `i`, `a`, `I`, `A`, `o`, `O` | Move to the composer and start typing |
 | `r` | Refresh messages in current channel |
+| `:e` | Reload this chat from Slack |
 | `q` | Close Slack |
-| `i` or `I` | Jump to input area |
 
 #### Message Actions (requires selected message)
 | Key | Action |
 |-----|--------|
 | `t` | Reply to selected message in thread |
-| `e` | Toggle emoji reaction (adds if not present, removes if already added) |
+| `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | View thread (opens thread view for any message) |
 
 #### Thread View
 | Key | Action |
 |-----|--------|
-| `j`/`k` | Navigate between thread messages |
-| `i` | Type message (automatically replies to thread) |
+| `j`/`k` | Move down or up one line |
+| `i`, `a`, `I`, `A`, `o`, `O` | Move to the composer and start typing |
+| `n` | Go back to channel view |
 | `t` | Reply to selected message in thread |
-| `e` | Toggle emoji reaction (adds if not present, removes if already added) |
-| `b` | Go back to channel view |
-| `r` | Refresh thread |
+| `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `r` or `:e` | Reload this thread from Slack |
 | `q` | Close Slack |
 
 #### Input Area (bottom pane)
@@ -202,7 +197,11 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 |-----|------|--------|
 | `<Ctrl-Enter>` | Insert | Send message |
 | `<Enter>` | Normal | Send message |
-| `<Esc>` | Insert/Normal | Exit to messages pane |
+| `i` | Normal | Start typing |
+| `<Esc>` | Insert | Stop typing |
+| `@` | Insert | Mention someone by name |
+
+Type `@` and pick a person from the completion menu (the same keys you use for other completions). The composer shows `@name`. The sent message notifies that person. `@here`, `@channel`, and `@everyone` are in the list too.
 
 #### Global Commands
 | Command | Action |

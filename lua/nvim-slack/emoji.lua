@@ -253,6 +253,16 @@ local emoji_map = {
   pirate_flag = '🏴‍☠️',
 }
 
+-- Slack short names, sorted so a picker can search them.
+function M.names()
+  local names = {}
+  for name in pairs(emoji_map) do
+    table.insert(names, name)
+  end
+  table.sort(names)
+  return names
+end
+
 -- Get emoji character from name
 function M.get_emoji(name)
   -- Remove colons if present

@@ -90,6 +90,12 @@ local function newest_ts(messages)
   return messages[#messages].ts or false
 end
 
+-- Sidebar stays a column. equalalways would stretch it to half the tab
+-- when the layout is created or when the finder float closes.
+local function channel_column_width()
+  return math.max(1, math.min(30, math.floor(vim.o.columns * 0.25)))
+end
+
 -- Fixed buffer names collide when :Slack is opened again. Drop the previous
 -- buffer so the new window can claim the name.
 local function claim_buffer_name(buf, name)
@@ -120,10 +126,9 @@ function M.open()
   -- Set buffer name
   claim_buffer_name(state.buf, '[Slack]')
 
-  -- Calculate dimensions. equalalways would grow the one-line composer to
-  -- half the tab, and it would grow again whenever the terminal is resized.
-  local width = vim.o.columns
-  local channel_width = math.min(30, math.floor(width * 0.25))
+  -- equalalways would grow the one-line composer and the channel column to
+  -- half the tab, and it would grow them again whenever a window closes.
+  local channel_width = channel_column_width()
   local saved_equalalways = vim.o.equalalways
   vim.o.equalalways = false
 
@@ -191,43 +196,18 @@ function M.setup_channel_buffer()
     vim.api.nvim_set_option_value('relativenumber', false, { win = state.channels_win })
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.channels_win })
     vim.api.nvim_set_option_value('wrap', false, { win = state.channels_win })
+    vim.api.nvim_set_option_value('winfixwidth', true, { win = state.channels_win })
+    -- The cursor line is the selection, including while the finder has focus.
+    vim.api.nvim_set_option_value('cursorline', true, { win = state.channels_win })
   end
 
   -- Keymaps
   local opts = { buffer = buf, silent = true }
-  vim.keymap.set('n', '<CR>', function()
-    if state.filter_query ~= nil then
-      M.accept_channel_filter()
-    else
-      M.open_channel()
-    end
-  end, opts)
-  vim.keymap.set('n', 'l', function()
-    if state.filter_query ~= nil then
-      M.accept_channel_filter()
-    else
-      M.open_channel()
-    end
-  end, opts)
-  vim.keymap.set('n', 'j', function()
-    if state.filter_query ~= nil then
-      M.move_filter(vim.v.count1)
-    else
-      M.move_channel_cursor(vim.v.count1)
-    end
-  end, opts)
-  vim.keymap.set('n', 'k', function()
-    if state.filter_query ~= nil then
-      M.move_filter(-vim.v.count1)
-    else
-      M.move_channel_cursor(-vim.v.count1)
-    end
-  end, opts)
+  vim.keymap.set('n', '<CR>', function() M.open_channel_at_cursor() end, opts)
+  vim.keymap.set('n', 'l', function() M.open_channel_at_cursor() end, opts)
   vim.keymap.set('n', '/', function() M.open_channel_finder() end, opts)
   vim.keymap.set('n', 'r', function() M.refresh_channels() end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
-  vim.keymap.set('n', 'i', function() M.focus_input() end, opts)
-  vim.keymap.set('n', 'I', function() M.focus_input() end, opts)
 end
 
 -- Setup message buffer
@@ -247,7 +227,7 @@ function M.setup_message_buffer()
   -- Window options
   if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
     vim.api.nvim_set_option_value('number', false, { win = state.messages_win })
-    vim.api.nvim_set_option_value('relativenumber', false, { win = state.messages_win })
+    vim.api.nvim_set_option_value('relativenumber', true, { win = state.messages_win })
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.messages_win })
     vim.api.nvim_set_option_value('wrap', true, { win = state.messages_win })
     vim.api.nvim_set_option_value('linebreak', true, { win = state.messages_win })
@@ -265,13 +245,16 @@ function M.setup_message_buffer()
     end,
   })
 
+  -- :e reloads a file. On this buffer it fetches the open chat or thread.
+  vim.api.nvim_create_autocmd('BufReadCmd', {
+    buffer = buf,
+    callback = function()
+      M.reload_chat()
+    end,
+  })
+
   -- Keymaps
   local opts = { buffer = buf, silent = true }
-  vim.keymap.set('n', 'h', function()
-    if state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
-      vim.api.nvim_set_current_win(state.channels_win)
-    end
-  end, opts)
   -- Screen lines, not the next message. Rebuilding the buffer here is what
   -- made the viewport jump.
   vim.keymap.set('n', 'j', function() M.move_message_cursor(vim.v.count1) end, opts)
@@ -289,12 +272,16 @@ function M.setup_message_buffer()
     end
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
-  vim.keymap.set('n', 'i', function() M.focus_input() end, opts)
-  vim.keymap.set('n', 'I', function() M.focus_input() end, opts)
   vim.keymap.set('n', 't', function() M.reply_to_thread() end, opts)
-  vim.keymap.set('n', 'e', function() M.add_reaction() end, opts)
+  vim.keymap.set('n', 'e', function()
+    require('nvim-slack.ui.reactions').open()
+  end, opts)
   vim.keymap.set('n', '<CR>', function() M.open_thread() end, opts)
-  vim.keymap.set('n', 'b', function() M.go_back() end, opts)
+  vim.keymap.set('n', 'n', function() M.go_back() end, opts)
+  -- The chat is not editable. Typing starts in the composer.
+  for _, key in ipairs({ 'i', 'a', 'I', 'A', 'o', 'O', '<Insert>' }) do
+    vim.keymap.set('n', key, function() M.focus_input() end, opts)
+  end
 end
 
 -- Setup input buffer
@@ -320,20 +307,23 @@ function M.setup_input_buffer()
     vim.api.nvim_set_option_value('winfixheight', true, { win = state.input_win })
   end
 
-  -- Initial prompt
+  -- The hint is virtual text. Real text here is what gets sent.
   if buf then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'Type your message...' })
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '' })
+    M.paint_input_prompt()
+    vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
+      buffer = buf,
+      callback = function()
+        M.paint_input_prompt()
+      end,
+    })
   end
 
   -- Keymaps
   local opts = { buffer = buf, silent = true }
-  vim.keymap.set('n', '<Esc>', function()
-    if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
-      vim.api.nvim_set_current_win(state.messages_win)
-    end
-  end, opts)
   vim.keymap.set('i', '<C-Enter>', function() M.send_message() end, opts)
   vim.keymap.set('n', '<CR>', function() M.send_message() end, opts)
+  require('nvim-slack.ui.mentions').attach(buf)
 end
 
 -- Refresh channel list
@@ -359,6 +349,25 @@ function M.refresh_channels()
       M.open_channel()
     end
   end)
+end
+
+-- Mentioned users who were not in the first users.list page.
+local pending_mentions = {}
+
+function M.resolve_missing_mentions()
+  local users = require('nvim-slack.api.users')
+  if not users.is_loaded() then
+    return
+  end
+  for id in pairs(pending_mentions) do
+    if users.is_cached(id) or users.is_failed(id) then
+      pending_mentions[id] = nil
+    else
+      pending_mentions[id] = nil
+      users.info(id, function() end)
+      return
+    end
+  end
 end
 
 -- One missing direct-message name per turn. users.list covers the usual case
@@ -430,16 +439,20 @@ local function im_row_label(channel, users)
   return '@...'
 end
 
--- The composer stays one line. equalalways and a terminal resize must not
--- give the placeholder the same height as the chat.
+-- The composer stays one line, and the channel list stays a sidebar.
+-- equalalways and a terminal resize must not give either one half the tab.
 function M.keep_layout()
   local win = state.input_win
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_set_option_value('winfixheight', true, { win = win })
     vim.api.nvim_win_set_height(win, 1)
   end
-  local filter = state.filter_win
   local channels = state.channels_win
+  if channels and vim.api.nvim_win_is_valid(channels) then
+    vim.api.nvim_set_option_value('winfixwidth', true, { win = channels })
+    vim.api.nvim_win_set_width(channels, channel_column_width())
+  end
+  local filter = state.filter_win
   if filter and channels and vim.api.nvim_win_is_valid(filter) and vim.api.nvim_win_is_valid(channels) then
     local width = math.max(1, vim.api.nvim_win_get_width(channels))
     vim.api.nvim_win_set_width(filter, width)
@@ -477,6 +490,22 @@ local function channel_title(channel)
   return '#' .. (channel.name or channel.id or 'channel')
 end
 
+local function channel_name_of(id)
+  for _, channel in ipairs(state.channels) do
+    if channel.id == id and channel.name and channel.name ~= '' then
+      return channel.name
+    end
+  end
+end
+
+local function display_text(text)
+  local formatted, missing, spans = require('nvim-slack.utils').format_references(text or '', channel_name_of)
+  for _, id in ipairs(missing or {}) do
+    pending_mentions[id] = true
+  end
+  return formatted, spans
+end
+
 function M.location_label()
   if not state.current_channel then
     return 'Slack'
@@ -486,7 +515,7 @@ function M.location_label()
     local parent = state.thread_parent
     local users = require('nvim-slack.api.users')
     local who = parent.user and users.get_display_name(parent.user) or 'thread'
-    local snippet = (parent.text or ''):gsub('%s+', ' ')
+    local snippet = display_text(parent.text or ''):gsub('%s+', ' ')
     snippet = vim.trim(snippet)
     if snippet == '' then
       snippet = 'thread'
@@ -504,16 +533,41 @@ function M.update_location_bar()
   if not win or not vim.api.nvim_win_is_valid(win) then
     return
   end
+  local function esc(s)
+    return (s:gsub('%%', '%%%%'))
+  end
   local text = M.location_label()
   local width = vim.api.nvim_win_get_width(win)
+  local truncated = false
   if width > 4 and vim.fn.strdisplaywidth(text) > width - 1 then
+    truncated = true
     while text ~= '' and vim.fn.strdisplaywidth(text) > width - 2 do
       text = vim.fn.strcharpart(text, 0, vim.fn.strchars(text) - 1)
     end
     text = text .. '…'
   end
-  text = text:gsub('%%', '%%%%')
-  pcall(vim.api.nvim_set_option_value, 'winbar', '%#SlackLocation# ' .. text, { win = win })
+  local bar
+  local chat = state.current_channel and channel_title(state.current_channel) or 'Slack'
+  if not truncated and state.current_channel and state.view_mode == 'thread' and state.thread_parent then
+    local parent = state.thread_parent
+    local users = require('nvim-slack.api.users')
+    local who = parent.user and users.get_display_name(parent.user) or 'thread'
+    local snippet = vim.trim(display_text(parent.text or ''):gsub('%s+', ' '))
+    if snippet == '' then
+      snippet = 'thread'
+    end
+    if vim.fn.strchars(snippet) > 60 then
+      snippet = vim.fn.strcharpart(snippet, 0, 59) .. '…'
+    end
+    local me = require('nvim-slack.api').get_user_info().user_id
+    local who_hl = (me and parent.user == me) and 'SlackSelf' or 'SlackUser'
+    bar = '%#SlackLocation# ' .. esc(chat)
+      .. ' %#SlackRule#› %#' .. who_hl .. '#' .. esc(who)
+      .. '%#SlackBody#: ' .. esc(snippet)
+  else
+    bar = '%#SlackLocation# ' .. esc(truncated and text or chat)
+  end
+  pcall(vim.api.nvim_set_option_value, 'winbar', bar, { win = win })
 end
 
 local function lower_ascii(text)
@@ -682,6 +736,8 @@ function M.close_channel_filter()
   if state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
     vim.api.nvim_set_current_win(state.channels_win)
   end
+  -- Closing the finder float makes equalalways resize the sidebar.
+  M.keep_layout()
   M.render_channels()
 end
 
@@ -712,6 +768,162 @@ function M.accept_channel_filter()
   end
 end
 
+local function mark(marks, row, start_col, end_col, group)
+  table.insert(marks, { row, start_col, end_col, group })
+end
+
+local function mark_mentions(marks, row, line, from, spans)
+  local function overlaps(start_col, end_col)
+    for _, span in ipairs(spans or {}) do
+      local a = from + span[1]
+      local b = from + span[2]
+      if start_col < b and a < end_col then
+        return true
+      end
+    end
+    return false
+  end
+  for _, span in ipairs(spans or {}) do
+    local start_col = from + span[1]
+    local end_col = from + span[2]
+    if end_col > start_col then
+      mark(marks, row, start_col, end_col, 'SlackMention')
+    end
+  end
+  local i = from + 1
+  while i <= #line do
+    local at_s, at_e = line:find('[@#][%w._%-]+', i)
+    local url_s, url_e = line:find('https?://%S+', i)
+    local s, e
+    if at_s and (not url_s or at_s <= url_s) then
+      s, e = at_s, at_e
+    elseif url_s then
+      s, e = url_s, url_e
+    else
+      break
+    end
+    local start_col = s - 1
+    if not overlaps(start_col, e) then
+      mark(marks, row, start_col, e, 'SlackMention')
+    end
+    i = e + 1
+  end
+end
+
+local function apply_marks(buf, ns_name, marks)
+  local ns = vim.api.nvim_create_namespace(ns_name)
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  for _, item in ipairs(marks) do
+    local row, start_col, end_col, group = item[1], item[2], item[3], item[4]
+    local opts = { priority = group == 'SlackMention' and 200 or 100 }
+    if group then
+      opts.hl_group = group
+    end
+    if item[5] then
+      opts.line_hl_group = item[5]
+    end
+    if end_col and end_col > start_col then
+      opts.end_col = end_col
+    end
+    vim.api.nvim_buf_set_extmark(buf, ns, row - 1, start_col, opts)
+  end
+end
+
+-- One message: colored time, name, body, mentions, reactions, and replies.
+local function append_message(lines, marks, msg, users, opts)
+  opts = opts or {}
+  local timestamp = os.date('%H:%M', tonumber(msg.ts) or os.time())
+  local username = users.get_display_name(msg.user)
+  local prefix = '  '
+  if opts.original then
+    prefix = '● '
+  end
+  local time = '[' .. timestamp .. ']'
+  local name = username .. ':'
+  local suffix = opts.original and ' (original)' or ''
+  local header = prefix .. time .. ' ' .. name .. suffix
+  table.insert(lines, header)
+  local row = #lines
+  if prefix ~= '  ' then
+    mark(marks, row, 0, #prefix, 'SlackUnread')
+  end
+  local time_at = #prefix
+  local time_mark = { row, time_at, time_at + #time, 'SlackTime' }
+  table.insert(marks, time_mark)
+  local name_at = time_at + #time + 1
+  -- The signed-in user, whoever the token belongs to, is not the same color
+  -- as everyone else.
+  local me = require('nvim-slack.api').get_user_info().user_id
+  local name_hl = (me and msg.user == me) and 'SlackSelf' or 'SlackUser'
+  mark(marks, row, name_at, name_at + #name, name_hl)
+  if suffix ~= '' then
+    local suffix_at = name_at + #name
+    mark(marks, row, suffix_at, suffix_at + #suffix, 'SlackThread')
+  end
+
+  local text_lines = vim.split(msg.text or '', '\n')
+  if #text_lines == 0 then
+    text_lines = { '' }
+  end
+  for _, text in ipairs(text_lines) do
+    local formatted, spans = display_text(text)
+    local body = '    ' .. formatted
+    table.insert(lines, body)
+    if text ~= '' then
+      local brow = #lines
+      mark(marks, brow, 4, #body, 'SlackBody')
+      mark_mentions(marks, brow, body, 4, spans)
+    end
+  end
+
+  if msg.reactions and #msg.reactions > 0 then
+    local emoji_helper = require('nvim-slack.emoji')
+    local reaction_line = '    '
+    for _, reaction in ipairs(msg.reactions) do
+      reaction_line = reaction_line .. emoji_helper.format_reaction(reaction.name, reaction.count) .. ' '
+    end
+    table.insert(lines, reaction_line)
+    mark(marks, #lines, 4, #reaction_line, 'SlackReaction')
+  end
+
+  if opts.show_replies and msg.reply_count and msg.reply_count > 0 then
+    local reply = '    💬 ' .. msg.reply_count .. ' replies'
+    table.insert(lines, reply)
+    mark(marks, #lines, 4, #reply, 'SlackThread')
+  end
+
+  table.insert(lines, '')
+end
+
+-- Line number in the channel buffer -> index into state.channels.
+-- The window cursor is the selection. There is no separate pointer.
+local channel_lines = {}
+
+local function channel_under_cursor()
+  local win = state.channels_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return nil
+  end
+  local index = channel_lines[vim.api.nvim_win_get_cursor(win)[1]]
+  if not index then
+    return nil
+  end
+  return state.channels[index], index
+end
+
+function M.open_channel_at_cursor()
+  if state.filter_query ~= nil then
+    M.accept_channel_filter()
+    return
+  end
+  local _, index = channel_under_cursor()
+  if not index then
+    return
+  end
+  state.channel_cursor = index
+  M.open_channel()
+end
+
 -- Render channel list
 function M.render_channels()
   if not state.channels_buf or not vim.api.nvim_buf_is_valid(state.channels_buf) then
@@ -721,11 +933,14 @@ function M.render_channels()
   vim.api.nvim_set_option_value('modifiable', true, { buf = state.channels_buf })
 
   local lines = {}
-  local highlights = {}
+  local marks = {}
+  channel_lines = {}
   local users = require('nvim-slack.api.users')
 
   table.insert(lines, state.filter_query ~= nil and ' FIND' or ' CHANNELS  /')
+  mark(marks, #lines, 0, #lines[#lines], 'SlackTitle')
   table.insert(lines, ' ' .. string.rep('─', 28))
+  mark(marks, #lines, 0, #lines[#lines], 'SlackRule')
 
   local entries
   if state.filter_query ~= nil then
@@ -746,38 +961,37 @@ function M.render_channels()
 
   if state.filter_query ~= nil and #entries == 0 then
     table.insert(lines, '  no match')
+    mark(marks, #lines, 0, #lines[#lines], 'SlackTime')
   end
 
+  local filter_line = nil
   for pos, entry in ipairs(entries) do
     local channel = entry.channel
     local name = entry.label
-    local prefix = '  '
-    if channel.has_unreads then
-      prefix = '● '
-    end
-
-    local selected = state.filter_query ~= nil and pos == state.filter_cursor or entry.index == state.channel_cursor
+    local prefix = channel.has_unreads and '● ' or '  '
     local line = prefix .. name
-    if selected then
-      line = '▸ ' .. name
-      table.insert(highlights, { #lines + 1, 'SlackChannelSelected' })
-    end
 
     table.insert(lines, line)
+    channel_lines[#lines] = entry.index
+    if state.filter_query ~= nil and pos == state.filter_cursor then
+      filter_line = #lines
+    end
+    local group = (channel.is_im or channel.is_mpim) and 'SlackDm' or 'SlackChannel'
+    if channel.has_unreads then
+      group = 'SlackUnread'
+    end
+    mark(marks, #lines, 0, #line, group)
   end
 
   vim.api.nvim_buf_set_lines(state.channels_buf, 0, -1, false, lines)
-
-  -- Apply highlights
-  local ns = vim.api.nvim_create_namespace('slack_channels')
-  vim.api.nvim_buf_clear_namespace(state.channels_buf, ns, 0, -1)
-
-  for _, hl in ipairs(highlights) do
-    vim.api.nvim_buf_set_extmark(state.channels_buf, ns, hl[1] - 1, 0,
-      { end_row = hl[1] - 1, hl_eol = true, hl_group = hl[2] })
-  end
+  apply_marks(state.channels_buf, 'slack_channels', marks)
 
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.channels_buf })
+
+  -- While the query box has focus, the channel cursor rests on the match Enter will open.
+  if filter_line and state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
+    pcall(vim.api.nvim_win_set_cursor, state.channels_win, { filter_line, 0 })
+  end
 end
 
 -- Open selected channel
@@ -803,6 +1017,15 @@ end
 -- Refresh messages for current channel.
 -- A later call skips the history request and the buffer rebuild when the
 -- newest loaded timestamp is unchanged. Pass force to fetch again.
+-- :e on the chat. Same fetch as r: the thread when one is open, otherwise the channel.
+function M.reload_chat()
+  if state.view_mode == 'thread' and state.thread_parent then
+    M.refresh_thread({ force = true })
+  else
+    M.refresh_messages({ force = true })
+  end
+end
+
 function M.refresh_messages(opts)
   opts = opts or {}
   if not state.current_channel then
@@ -903,20 +1126,9 @@ function M.highlight_selected_message()
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  local ns = vim.api.nvim_create_namespace('slack_messages')
+  -- The cursor is the only marker. Clear a bar left by an older render.
+  local ns = vim.api.nvim_create_namespace('slack_selection')
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  if not state.selected_message then
-    return
-  end
-  for line_num, msg_info in pairs(state.message_timestamps) do
-    if msg_info.ts == state.selected_message.ts then
-      vim.api.nvim_buf_set_extmark(buf, ns, line_num - 1, 0, {
-        end_row = line_num - 1,
-        hl_eol = true,
-        hl_group = 'SlackMessageSelected',
-      })
-    end
-  end
 end
 
 function M.sync_selected_message()
@@ -960,6 +1172,7 @@ function M.render_messages(opts)
   vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
 
   local lines = {}
+  local marks = {}
   local users = require('nvim-slack.api.users')
   state.message_timestamps = {}
 
@@ -970,7 +1183,6 @@ function M.render_messages(opts)
   -- Messages
   for i, msg in ipairs(state.messages) do
     if msg.type == 'message' and not msg.subtype then
-      -- Store the line number for this message
       local message_start_line = #lines + 1
       state.message_timestamps[message_start_line] = {
         ts = msg.ts,
@@ -981,45 +1193,9 @@ function M.render_messages(opts)
         thread_ts = msg.thread_ts,
         reply_count = msg.reply_count,
       }
-
-      -- Format timestamp
-      local timestamp = os.date('%H:%M', tonumber(msg.ts))
-
-      -- Get username
-      local username = users.get_display_name(msg.user)
-
-      -- Format message header with selection indicator
-      local header = string.format('[%s] %s:', timestamp, username)
-      if state.selected_message and state.selected_message.ts == msg.ts then
-        header = '▸ ' .. header
-      else
-        header = '  ' .. header
-      end
-
-      table.insert(lines, header)
-
-      -- Split message text by newlines
-      local text_lines = vim.split(msg.text or '', '\n')
-      for _, line in ipairs(text_lines) do
-        table.insert(lines, '    ' .. line)
-      end
-
-      -- Show reactions if any
-      if msg.reactions and #msg.reactions > 0 then
-        local emoji_helper = require('nvim-slack.emoji')
-        local reaction_line = '    '
-        for _, reaction in ipairs(msg.reactions) do
-          reaction_line = reaction_line .. emoji_helper.format_reaction(reaction.name, reaction.count) .. ' '
-        end
-        table.insert(lines, reaction_line)
-      end
-
-      -- Show thread indicator if any
-      if msg.reply_count and msg.reply_count > 0 then
-        table.insert(lines, '    💬 ' .. msg.reply_count .. ' replies')
-      end
-
-      table.insert(lines, '')
+      append_message(lines, marks, msg, users, {
+        show_replies = true,
+      })
     end
   end
 
@@ -1028,6 +1204,7 @@ function M.render_messages(opts)
   end
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
+  apply_marks(state.messages_buf, 'slack_messages', marks)
 
   state.buffer_view = 'channel'
   state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
@@ -1042,14 +1219,10 @@ function M.render_messages(opts)
   else
     restore_message_view(saved)
   end
+  M.resolve_missing_mentions()
 end
 
 -- Navigation functions
-function M.move_channel_cursor(delta)
-  state.channel_cursor = math.max(1, math.min(#state.channels, state.channel_cursor + delta))
-  M.render_channels()
-end
-
 function M.move_message_cursor(delta)
   local win = state.messages_win
   if not win or not vim.api.nvim_win_is_valid(win) then
@@ -1084,20 +1257,32 @@ function M.scroll_messages_bottom()
   end
 end
 
+function M.paint_input_prompt()
+  local buf = state.input_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local ns = vim.api.nvim_create_namespace('slack_input')
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local empty = #lines == 0 or (#lines == 1 and lines[1] == '')
+  if not empty then
+    return
+  end
+  vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
+    virt_text = { { 'Type your message...', 'SlackPrompt' } },
+    virt_text_pos = 'overlay',
+  })
+end
+
 function M.focus_input()
   if state.input_win and vim.api.nvim_win_is_valid(state.input_win) then
     vim.api.nvim_set_current_win(state.input_win)
   else
     return
   end
-  -- Clear default prompt on first focus
-  if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then
-    local lines = vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false)
-    if #lines == 1 and lines[1] == 'Type your message...' then
-      vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
-    end
-  end
-  vim.cmd('startinsert')
+  -- Continue at the end of a draft. An empty line is the same either way.
+  vim.cmd('startinsert!')
 end
 
 -- Setup autocommands
@@ -1210,6 +1395,8 @@ function M.close()
   -- Stop polling first
   M.stop_polling()
 
+  require('nvim-slack.ui.reactions').close({ shutdown = true })
+
   if state.filter_win and vim.api.nvim_win_is_valid(state.filter_win) then
     vim.api.nvim_win_close(state.filter_win, true)
   end
@@ -1254,79 +1441,6 @@ function M.reply_to_thread()
   M.focus_input()
 end
 
--- Add reaction to message
-function M.add_reaction()
-  if not state.selected_message then
-    vim.notify('No message selected. Use j/k to select a message.', vim.log.levels.WARN)
-    return
-  end
-
-  -- Prompt for emoji
-  vim.ui.input({ prompt = 'Enter emoji name (without colons): ' }, function(emoji)
-    if not emoji or emoji == '' then
-      return
-    end
-
-    local reactions = require('nvim-slack.api.reactions')
-    local api_state = require('nvim-slack.api')
-    local user_info = api_state.get_user_info()
-    local current_user_id = user_info.user_id
-
-    -- Check if user already reacted with this emoji
-    local has_reacted = false
-    if state.selected_message.reactions then
-      for _, reaction in ipairs(state.selected_message.reactions) do
-        if reaction.name == emoji and reaction.users then
-          for _, user_id in ipairs(reaction.users) do
-            if user_id == current_user_id then
-              has_reacted = true
-              break
-            end
-          end
-        end
-      end
-    end
-
-    -- If we can't determine from the message data, try adding first
-    if not has_reacted then
-      -- Try to add reaction
-      reactions.add(state.current_channel.id, state.selected_message.ts, emoji, function(_, error)
-        if error then
-          -- If error is "already_reacted", then remove it
-          if error:match('already_reacted') then
-            reactions.remove(state.current_channel.id, state.selected_message.ts, emoji, function(_, error2)
-              if error2 then
-                vim.notify('Failed to remove reaction: ' .. error2, vim.log.levels.ERROR)
-                return
-              end
-
-              -- Reaction removed successfully
-              M.refresh_messages({ force = true })
-            end)
-          else
-            vim.notify('Failed to add reaction: ' .. error, vim.log.levels.ERROR)
-          end
-          return
-        end
-
-        -- Reaction added successfully
-        M.refresh_messages({ force = true })
-      end)
-    else
-      -- Remove reaction
-      reactions.remove(state.current_channel.id, state.selected_message.ts, emoji, function(_, error)
-        if error then
-          vim.notify('Failed to remove reaction: ' .. error, vim.log.levels.ERROR)
-          return
-        end
-
-        -- Reaction removed successfully
-        M.refresh_messages({ force = true })
-      end)
-    end
-  end)
-end
-
 -- Open thread view
 function M.open_thread()
   if not state.selected_message then
@@ -1356,6 +1470,7 @@ function M.render_thread(opts)
   vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
 
   local lines = {}
+  local marks = {}
   local users = require('nvim-slack.api.users')
   state.message_timestamps = {}
 
@@ -1364,7 +1479,6 @@ function M.render_thread(opts)
   -- Thread messages
   for i, msg in ipairs(state.thread_messages) do
     if msg.type == 'message' then
-      -- Store the line number for this message
       local message_start_line = #lines + 1
       state.message_timestamps[message_start_line] = {
         ts = msg.ts,
@@ -1373,42 +1487,9 @@ function M.render_thread(opts)
         index = i,
         reactions = msg.reactions,
       }
-
-      -- Format timestamp
-      local timestamp = os.date('%H:%M', tonumber(msg.ts))
-
-      -- Get username
-      local username = users.get_display_name(msg.user)
-
-      -- Format message header
-      local header = string.format('[%s] %s:', timestamp, username)
-      if i == 1 then
-        header = '● ' .. header .. ' (original)'
-      elseif state.selected_message and state.selected_message.ts == msg.ts then
-        header = '▸ ' .. header
-      else
-        header = '  ' .. header
-      end
-
-      table.insert(lines, header)
-
-      -- Split message text by newlines
-      local text_lines = vim.split(msg.text or '', '\n')
-      for _, line in ipairs(text_lines) do
-        table.insert(lines, '    ' .. line)
-      end
-
-      -- Show reactions if any
-      if msg.reactions and #msg.reactions > 0 then
-        local emoji_helper = require('nvim-slack.emoji')
-        local reaction_line = '    '
-        for _, reaction in ipairs(msg.reactions) do
-          reaction_line = reaction_line .. emoji_helper.format_reaction(reaction.name, reaction.count) .. ' '
-        end
-        table.insert(lines, reaction_line)
-      end
-
-      table.insert(lines, '')
+      append_message(lines, marks, msg, users, {
+        original = i == 1,
+      })
     end
   end
 
@@ -1417,6 +1498,7 @@ function M.render_thread(opts)
   end
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
+  apply_marks(state.messages_buf, 'slack_messages', marks)
 
   local parent = state.thread_parent
   local thread_ts = parent and (parent.thread_ts or parent.ts) or nil
@@ -1434,6 +1516,7 @@ function M.render_thread(opts)
   else
     restore_message_view(saved)
   end
+  M.resolve_missing_mentions()
 end
 
 -- Go back from thread view
@@ -1461,15 +1544,7 @@ function M.send_message()
   if not state.input_buf or not vim.api.nvim_buf_is_valid(state.input_buf) then
     return
   end
-  local lines = vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false)
-  local text = table.concat(lines, '\n')
-
-  -- Remove default prompt
-  if text == 'Type your message...' then
-    text = ''
-  end
-
-  text = vim.trim(text)
+  local text = require('nvim-slack.ui.mentions').expand(state.input_buf)
 
   if text == '' then
     return
@@ -1498,6 +1573,7 @@ function M.send_message()
     -- Clear input and thread state
     if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then
       vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+      M.paint_input_prompt()
     end
     state.thread_ts = nil
     state.is_thread_reply = false
@@ -1511,10 +1587,76 @@ function M.send_message()
   end, options)
 end
 
--- Define highlight groups
-vim.api.nvim_set_hl(0, 'SlackChannelSelected', { bold = true, fg = '#00ff00' })
-vim.api.nvim_set_hl(0, 'SlackMessageSelected', { bg = '#333333' })
-vim.api.nvim_set_hl(0, 'SlackLocation', { bold = true })
+-- Colors follow the active colorscheme. Fallbacks are the pastelbeans hues
+-- so a theme with no syntax groups still is not one flat white.
+local function scheme_color(name, key, fallback)
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = name, link = false, create = false })
+  if ok and type(hl) == 'table' and hl[key] then
+    return string.format('#%06x', hl[key])
+  end
+  return fallback
+end
+
+function M.setup_highlights()
+  -- A theme often points several groups at one color. Keep the roles that
+  -- sit next to each other on different colors, and never the body white.
+  local body = scheme_color('Normal', 'fg', '#e8e8d3')
+  local used = { [body] = true }
+  local function distinct(color, fallback)
+    if color and not used[color] then
+      used[color] = true
+      return color
+    end
+    if fallback and not used[fallback] then
+      used[fallback] = true
+      return fallback
+    end
+    for _, alt in ipairs({ '#bbdaff', '#d1f1a9', '#ebbbff', '#ffeb99', '#ff9da4', '#c0e9ff', '#ffb964' }) do
+      if not used[alt] then
+        used[alt] = true
+        return alt
+      end
+    end
+    return color or fallback or body
+  end
+
+  local user = distinct(scheme_color('Type', 'fg', '#ebbbff'), '#ebbbff')
+  -- Peach, then orange, so "me" does not land on the purple used for others.
+  local self_user = distinct(scheme_color('Identifier', 'fg', '#ffdab9'), '#ffb964')
+  local time = distinct(scheme_color('Number', 'fg', '#ffeb99'), '#ffeb99')
+  local channel = distinct(scheme_color('Directory', 'fg', '#bbdaff'), '#bbdaff')
+  local dm = distinct(scheme_color('String', 'fg', '#d1f1a9'), '#d1f1a9')
+  local mention = distinct(scheme_color('Keyword', 'fg', '#ff9da4'), '#ff9da4')
+  local reaction = distinct(scheme_color('Special', 'fg', '#c0e9ff'), '#c0e9ff')
+  local thread = distinct(scheme_color('MoreMsg', 'fg', '#d1f1a9'), '#d1f1a9')
+  local title = scheme_color('Title', 'fg', '#bbdaff')
+  local line = scheme_color('Visual', 'bg', nil) or scheme_color('CursorLine', 'bg', '#303030')
+  local rule = scheme_color('Special', 'fg', '#668799')
+
+  vim.api.nvim_set_hl(0, 'SlackChannel', { fg = channel })
+  vim.api.nvim_set_hl(0, 'SlackDm', { fg = dm })
+  vim.api.nvim_set_hl(0, 'SlackUnread', { fg = mention, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackUser', { fg = user, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackSelf', { fg = self_user, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackTime', { fg = time })
+  vim.api.nvim_set_hl(0, 'SlackPrompt', { fg = time })
+  vim.api.nvim_set_hl(0, 'SlackMention', { fg = mention, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackReaction', { fg = reaction })
+  vim.api.nvim_set_hl(0, 'SlackThread', { fg = thread })
+  vim.api.nvim_set_hl(0, 'SlackTitle', { fg = title, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackLocation', { fg = title, bold = true })
+  vim.api.nvim_set_hl(0, 'SlackBody', { fg = body })
+  vim.api.nvim_set_hl(0, 'SlackRule', { fg = rule })
+  vim.api.nvim_set_hl(0, 'SlackLine', { bg = line })
+end
+
+M.setup_highlights()
+vim.api.nvim_create_autocmd('ColorScheme', {
+  group = vim.api.nvim_create_augroup('SlackHighlights', { clear = true }),
+  callback = function()
+    M.setup_highlights()
+  end,
+})
 
 require('nvim-slack.api.users').set_cache_listener(function()
   if state.channels_buf and vim.api.nvim_buf_is_valid(state.channels_buf) then
@@ -1529,6 +1671,7 @@ require('nvim-slack.api.users').set_cache_listener(function()
       M.render_messages(paint)
     end
   end
+  M.resolve_missing_mentions()
   M.resolve_missing_dm_users()
 end)
 
