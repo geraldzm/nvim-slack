@@ -51,7 +51,9 @@ function M.connect(token, callback)
       state.user = data.user
       state.team = data.team
 
-      -- Authenticated successfully
+      -- Keep the token that just authenticated. setup().token stays nil when
+      -- the token comes from SLACK_APP_TOKEN or ~/.config/nvim/slack-token.
+      state.token = token
 
       -- Mark as connected (we'll use polling for updates)
       state.connected = true
@@ -63,6 +65,7 @@ end
 -- Disconnect from Slack
 function M.disconnect()
   state.connected = false
+  state.token = nil
   state.user_id = nil
   state.team_id = nil
 end
@@ -84,11 +87,17 @@ function M.api_request(method, params, callback)
   end
   local data = table.concat(form_data, '&')
 
+  local token = state.token or require('nvim-slack.config').get_token()
+  if not token or token == '' then
+    callback(nil, 'No Slack token configured')
+    return
+  end
+
   utils.curl({
     url = 'https://slack.com/api/' .. method,
     method = 'POST',
     headers = {
-      ['Authorization'] = 'Bearer ' .. require('nvim-slack.config').get().token,
+      ['Authorization'] = 'Bearer ' .. token,
       ['Content-Type'] = 'application/x-www-form-urlencoded',
     },
     data = data,

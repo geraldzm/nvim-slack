@@ -62,7 +62,9 @@ function M.history(channel_id, callback, options)
       data.messages = reversed
     end
 
-    callback(data.messages or {}, data.has_more)
+    -- Second argument is an error string. has_more is a boolean and must not
+    -- go there; callers concatenate that argument into a notification.
+    callback(data.messages or {})
   end)
 end
 
@@ -139,8 +141,9 @@ function M.replies(channel_id, thread_ts, callback, options)
       return
     end
 
-    -- Messages come in chronological order for threads
-    callback(data.messages or {}, data.has_more)
+    -- Messages come in chronological order for threads.
+    -- Second argument is an error string, not Slack's has_more boolean.
+    callback(data.messages or {})
   end)
 end
 

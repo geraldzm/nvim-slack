@@ -27,6 +27,8 @@ local M = {}
 ---@field last_message_count number
 ---@field thread_ts string?
 ---@field is_thread_reply boolean?
+---@field fresh_history table<string, string|false>
+---@field fresh_thread table<string, string|false>
 
 ---@type SlackUIState
 local state = {
@@ -57,7 +59,33 @@ local state = {
   -- Polling state
   poll_timer = nil,
   last_message_count = 0,
+
+  -- Newest message ts already loaded, keyed by channel or channel:thread.
+  -- false means the view was loaded and had no messages.
+  fresh_history = {},
+  fresh_thread = {},
 }
+
+local function newest_ts(messages)
+  if not messages or #messages == 0 then
+    return false
+  end
+  return messages[#messages].ts or false
+end
+
+-- Fixed buffer names collide when :Slack is opened again. Drop the previous
+-- buffer so the new window can claim the name.
+local function claim_buffer_name(buf, name)
+  for _, other in ipairs(vim.api.nvim_list_bufs()) do
+    if other ~= buf and vim.api.nvim_buf_is_valid(other) then
+      local existing = vim.api.nvim_buf_get_name(other)
+      if existing == name or existing:sub(-#name) == name then
+        pcall(vim.api.nvim_buf_delete, other, { force = true })
+      end
+    end
+  end
+  vim.api.nvim_buf_set_name(buf, name)
+end
 
 -- Forward declaration
 local start_polling
@@ -73,7 +101,7 @@ function M.open()
   state.buf = vim.api.nvim_get_current_buf()
 
   -- Set buffer name
-  vim.api.nvim_buf_set_name(state.buf, '[Slack]')
+  claim_buffer_name(state.buf, '[Slack]')
 
   -- Calculate dimensions
   local width = vim.o.columns
@@ -126,7 +154,7 @@ function M.setup_channel_buffer()
   vim.api.nvim_set_option_value('filetype', 'slack-channels', { buf = buf })
 
   if buf then
-    vim.api.nvim_buf_set_name(buf, '[Slack Channels]')
+    claim_buffer_name(buf, '[Slack Channels]')
   end
 
   -- Window options
@@ -160,7 +188,7 @@ function M.setup_message_buffer()
   vim.api.nvim_set_option_value('filetype', 'slack-messages', { buf = buf })
 
   if buf then
-    vim.api.nvim_buf_set_name(buf, '[Slack Messages]')
+    claim_buffer_name(buf, '[Slack Messages]')
   end
 
   -- Window options
@@ -182,7 +210,13 @@ function M.setup_message_buffer()
   vim.keymap.set('n', 'j', function() M.move_message_cursor(1) end, opts)
   vim.keymap.set('n', 'k', function() M.move_message_cursor(-1) end, opts)
   vim.keymap.set('n', 'G', function() M.scroll_messages_bottom() end, opts)
-  vim.keymap.set('n', 'r', function() M.refresh_messages() end, opts)
+  vim.keymap.set('n', 'r', function()
+    if state.view_mode == 'thread' then
+      M.refresh_thread({ force = true })
+    else
+      M.refresh_messages({ force = true })
+    end
+  end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   vim.keymap.set('n', 'i', function() M.focus_input() end, opts)
   vim.keymap.set('n', 'I', function() M.focus_input() end, opts)
@@ -203,7 +237,7 @@ function M.setup_input_buffer()
   vim.api.nvim_set_option_value('filetype', 'slack-input', { buf = buf })
 
   if buf then
-    vim.api.nvim_buf_set_name(buf, '[Slack Input]')
+    claim_buffer_name(buf, '[Slack Input]')
   end
 
   -- Window options
@@ -363,24 +397,60 @@ function M.open_channel()
   M.refresh_messages()
 end
 
--- Refresh messages for current channel
-function M.refresh_messages()
+-- Refresh messages for current channel.
+-- A later call skips the history request and the buffer rebuild when the
+-- newest loaded timestamp is unchanged. Pass force to fetch again.
+function M.refresh_messages(opts)
+  opts = opts or {}
   if not state.current_channel then
+    return
+  end
+
+  local channel_id = state.current_channel.id
+  local known = state.fresh_history[channel_id]
+  if not opts.force and known ~= nil then
     return
   end
 
   local conversations = require('nvim-slack.api.conversations')
 
-  -- Silent loading
-
-  conversations.history(state.current_channel.id, function(messages, error)
-    if error then
-      vim.notify('Failed to load messages: ' .. error, vim.log.levels.ERROR)
+  conversations.history(channel_id, function(messages, error)
+    if not messages then
+      vim.notify('Failed to load messages: ' .. tostring(error), vim.log.levels.ERROR)
       return
     end
 
+    state.fresh_history[channel_id] = newest_ts(messages)
     state.messages = messages
     M.render_messages()
+  end)
+end
+
+-- Refresh the open thread. Same skip rule as refresh_messages, for replies.
+function M.refresh_thread(opts)
+  opts = opts or {}
+  if not state.current_channel or not state.thread_parent then
+    return
+  end
+
+  local thread_ts = state.thread_parent.thread_ts or state.thread_parent.ts
+  local key = state.current_channel.id .. '\0' .. tostring(thread_ts)
+  local known = state.fresh_thread[key]
+  if not opts.force and known ~= nil then
+    return
+  end
+
+  local conversations = require('nvim-slack.api.conversations')
+  conversations.replies(state.current_channel.id, thread_ts, function(messages, error)
+    if not messages then
+      vim.notify('Failed to load thread: ' .. tostring(error), vim.log.levels.ERROR)
+      return
+    end
+
+    state.fresh_thread[key] = newest_ts(messages)
+    state.thread_messages = messages
+    state.view_mode = 'thread'
+    M.render_thread()
   end)
 end
 
@@ -636,57 +706,14 @@ start_polling = function()
           cursor_pos = vim.api.nvim_win_get_cursor(state.messages_win)
         end
 
-        -- Refresh appropriate view
+        -- Refresh the open view. Unchanged newest timestamps do not refetch.
         if state.view_mode == 'thread' and state.thread_parent then
-          -- Refresh thread silently
-          local thread_ts = state.thread_parent.thread_ts or state.thread_parent.ts
-          local conversations = require('nvim-slack.api.conversations')
-
-          conversations.replies(state.current_channel.id, thread_ts, function(messages, error)
-            if not error and messages then
-              local prev_count = #state.thread_messages
-              state.thread_messages = messages
-
-              -- Only re-render if message count changed
-              if #messages ~= prev_count then
-                M.render_thread()
-
-                -- Restore cursor if it was in messages window
-                if cursor_pos and vim.api.nvim_win_is_valid(state.messages_win) then
-                  pcall(vim.api.nvim_win_set_cursor, state.messages_win, cursor_pos)
-                end
-              end
-            end
-          end)
+          M.refresh_thread()
+          if cursor_pos and vim.api.nvim_win_is_valid(state.messages_win) then
+            pcall(vim.api.nvim_win_set_cursor, state.messages_win, cursor_pos)
+          end
         elseif state.current_channel then
-          -- Refresh channel messages silently
-          local conversations = require('nvim-slack.api.conversations')
-
-          conversations.history(state.current_channel.id, function(messages, error)
-            if not error and messages then
-              local prev_count = #state.messages
-              state.messages = messages
-
-              -- Only re-render if message count changed
-              if #messages ~= prev_count then
-                M.render_messages()
-
-                -- If new messages arrived and we were at bottom, scroll to bottom
-                if #messages > prev_count and prev_count > 0 then
-                  -- Check if we were near the bottom
-                  if cursor_pos and vim.api.nvim_win_is_valid(state.messages_win) then
-                    local line_count = vim.api.nvim_buf_line_count(state.messages_buf)
-                    if cursor_pos[1] >= line_count - 5 then
-                      M.scroll_messages_bottom()
-                    else
-                      -- Otherwise restore cursor position
-                      pcall(vim.api.nvim_win_set_cursor, state.messages_win, cursor_pos)
-                    end
-                  end
-                end
-              end
-            end
-          end)
+          M.refresh_messages()
         end
       end)
     end)
@@ -787,7 +814,7 @@ function M.add_reaction()
               end
 
               -- Reaction removed successfully
-              M.refresh_messages()
+              M.refresh_messages({ force = true })
             end)
           else
             vim.notify('Failed to add reaction: ' .. error, vim.log.levels.ERROR)
@@ -796,7 +823,7 @@ function M.add_reaction()
         end
 
         -- Reaction added successfully
-        M.refresh_messages()
+        M.refresh_messages({ force = true })
       end)
     else
       -- Remove reaction
@@ -807,7 +834,7 @@ function M.add_reaction()
         end
 
         -- Reaction removed successfully
-        M.refresh_messages()
+        M.refresh_messages({ force = true })
       end)
     end
   end)
@@ -821,23 +848,9 @@ function M.open_thread()
   end
 
   -- Can open thread for any message, not just those with replies
-  local thread_ts = state.selected_message.thread_ts or state.selected_message.ts
-
-  local conversations = require('nvim-slack.api.conversations')
-
-  conversations.replies(state.current_channel.id, thread_ts, function(messages, error)
-    if error then
-      vim.notify('Failed to load thread: ' .. error, vim.log.levels.ERROR)
-      return
-    end
-
-    state.thread_messages = messages
-    state.thread_parent = state.selected_message
-    state.view_mode = 'thread'
-
-    -- Render thread view
-    M.render_thread()
-  end)
+  state.thread_parent = state.selected_message
+  state.view_mode = 'thread'
+  M.refresh_thread({ force = true })
 end
 
 -- Render thread view
@@ -1000,11 +1013,11 @@ function M.send_message()
     state.thread_ts = nil
     state.is_thread_reply = false
 
-    -- Refresh appropriate view
+    -- The sent message is newer than the cached cursor, so fetch again.
     if state.view_mode == 'thread' then
-      M.open_thread() -- Refresh thread view
+      M.refresh_thread({ force = true })
     else
-      M.refresh_messages()
+      M.refresh_messages({ force = true })
     end
   end, options)
 end

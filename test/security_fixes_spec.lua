@@ -57,8 +57,10 @@ if "users.list" in joined:
       {"id":"U_ALICE","name":"alice","real_name":"Alice Smith","profile":{"display_name":"Alice Display"}},
       {"id":"U_MALLORY","name":"mallory","real_name":"Alice Smith","profile":{"display_name":"Mallory Display"}}
     ]}"""
-elif "conversations.history" in joined or "conversations.replies" in joined:
-    body = '{"ok":true,"messages":[]}'
+elif "conversations.history" in joined:
+    body = '{"ok":true,"has_more":true,"messages":[{"type":"message","user":"U_MALLORY","text":"newer","ts":"200.000200"},{"type":"message","user":"U_ALICE","text":"older","ts":"100.000100"}]}'
+elif "conversations.replies" in joined:
+    body = '{"ok":true,"has_more":true,"messages":[{"type":"message","user":"U_ALICE","text":"older","ts":"100.000100"},{"type":"message","user":"U_MALLORY","text":"newer","ts":"200.000200"}]}'
 sys.stdout.write(body + "\n200")
 ]]
 vim.fn.writefile(vim.split(stub_src, '\n', { plain = true }), stub)
@@ -99,7 +101,146 @@ local function stdin_of(text)
   return text:sub(at + #marker)
 end
 
-require('nvim-slack').setup({ token = dummy })
+-- Token comes only from the environment. Do not read ~/.config/nvim/slack-token.
+vim.env.SLACK_APP_TOKEN = dummy
+local plugin = require('nvim-slack')
+plugin.setup({})
+local config = require('nvim-slack.config')
+if config.get().token ~= nil then
+  fail('setup({}) stored a token; the env token must be the only source')
+end
+if config.get_token() ~= dummy then
+  fail('SLACK_APP_TOKEN was not the token get_token() returned')
+end
+
+local health_ok, health_err = pcall(vim.cmd, 'checkhealth nvim-slack')
+if not health_ok then
+  fail('checkhealth raised: ' .. tostring(health_err))
+end
+local health_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+if health_text:find('Failed to run healthcheck', 1, true) or health_text:find('report_start', 1, true) then
+  fail('health check failed: ' .. health_text)
+end
+if not health_text:find('Slack app token found', 1, true) then
+  fail('health check did not report the env token')
+end
+if health_text:find(dummy, 1, true) then
+  fail('health check printed the token')
+end
+line('health_ok=true')
+line('health_token_from_env=true')
+
+local api = require('nvim-slack.api')
+api.connect(config.get_token(), function() end)
+if not api.is_connected() then
+  fail('api.connect did not mark the client connected')
+end
+if config.get().token ~= nil then
+  fail('connect stored the token on setup() config')
+end
+local requested = false
+api.api_request('api.test', { foo = 'bar' }, function(data, err)
+  requested = true
+  if err or not data then
+    fail('api_request failed: ' .. tostring(err))
+  end
+end)
+if not requested then
+  fail('api_request did not call back')
+end
+local request_call = calls()[#calls()]
+if argv_of(request_call):find(dummy, 1, true) then
+  fail('api_request cmdline contains the dummy bearer')
+end
+if not stdin_of(request_call):find('Authorization: Bearer ' .. dummy, 1, true) then
+  fail('api_request stdin is missing the Authorization header')
+end
+if not argv_of(request_call):find('/api.test', 1, true) then
+  fail('api_request did not call api.test')
+end
+line('api_request_uses_resolved_token=true')
+
+local chat = require('nvim-slack.api.chat')
+local function assert_chat(method, invoke)
+  local before = #calls()
+  local done = false
+  invoke(function(data, err)
+    done = true
+    if err or not data then
+      fail(method .. ' failed: ' .. tostring(err))
+    end
+  end)
+  if not done then
+    fail(method .. ' did not call back')
+  end
+  local found = false
+  local recorded = calls()
+  for i = before + 1, #recorded do
+    local argv = argv_of(recorded[i])
+    if argv:find(method, 1, true) then
+      found = true
+      if argv:find('as_user', 1, true) then
+        fail(method .. ' sent as_user')
+      end
+      if argv:find(dummy, 1, true) then
+        fail(method .. ' cmdline contains the dummy bearer')
+      end
+      if not stdin_of(recorded[i]):find('Authorization: Bearer ' .. dummy, 1, true) then
+        fail(method .. ' stdin is missing the Authorization header')
+      end
+    end
+  end
+  if not found then
+    fail(method .. ' was not requested')
+  end
+end
+
+assert_chat('chat.postMessage', function(cb)
+  chat.post_message('C_CHAT', 'hello', cb)
+end)
+assert_chat('chat.update', function(cb)
+  chat.update('C_CHAT', '200.000200', 'edited', cb)
+end)
+assert_chat('chat.delete', function(cb)
+  chat.delete('C_CHAT', '200.000200', cb)
+end)
+line('chat_omits_as_user=true')
+
+local conversations = require('nvim-slack.api.conversations')
+local history_ok = false
+conversations.history('C_HIST', function(messages, err)
+  if err ~= nil then
+    fail('history treated has_more as an error: ' .. tostring(err))
+  end
+  history_ok = type(messages) == 'table'
+    and messages[1] and messages[1].text == 'older'
+    and messages[2] and messages[2].text == 'newer'
+  if not history_ok then
+    fail('history callback did not return the message list')
+  end
+end)
+if not history_ok then
+  fail('history callback did not run')
+end
+local replies_ok = false
+conversations.replies('C_HIST', '100.000100', function(messages, err)
+  if err ~= nil then
+    fail('replies treated has_more as an error: ' .. tostring(err))
+  end
+  replies_ok = type(messages) == 'table'
+    and messages[1] and messages[1].text == 'older'
+    and messages[2] and messages[2].text == 'newer'
+  if not replies_ok then
+    fail('replies callback did not return the message list')
+  end
+end)
+if not replies_ok then
+  fail('replies callback did not run')
+end
+line('history_has_more_is_not_an_error=true')
+line('replies_has_more_is_not_an_error=true')
+
+plugin.setup({ token = dummy })
 local debug_mod = require('nvim-slack.debug')
 local api = require('nvim-slack.api')
 local utils = require('nvim-slack.utils')
@@ -360,6 +501,88 @@ local posted_two = send(g_two, 'wire the token')
 local posted_im = send(d_mallory, 'secretreply')
 line('mpim_posts=' .. posted_one .. ',' .. posted_two)
 line('im_post=' .. posted_im)
+
+local function count_method(method)
+  local n = 0
+  for _, call in ipairs(calls()) do
+    if argv_of(call):find(method, 1, true) then
+      n = n + 1
+    end
+  end
+  return n
+end
+
+state.current_channel = { id = 'C_SKIP', name = 'skip-me', has_unreads = false }
+state.view_mode = 'channel'
+state.messages = {}
+local history_before = count_method('conversations.history')
+ui.refresh_messages()
+local history_once = count_method('conversations.history')
+if history_once ~= history_before + 1 then
+  fail('first channel refresh did not fetch history')
+end
+if not state.messages[1] or state.messages[1].text ~= 'older' then
+  fail('channel refresh dropped the history messages')
+end
+local message_tick = vim.api.nvim_buf_get_changedtick(state.messages_buf)
+local message_text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+ui.refresh_messages()
+if count_method('conversations.history') ~= history_once then
+  fail('second channel refresh issued conversations.history')
+end
+if vim.api.nvim_buf_get_changedtick(state.messages_buf) ~= message_tick then
+  fail('second channel refresh rebuilt the message buffer')
+end
+local message_text_after = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+if message_text_after ~= message_text then
+  fail('second channel refresh changed the message buffer')
+end
+line('channel_refresh_skips_unchanged=true')
+
+local replies_before = count_method('conversations.replies')
+state.current_channel = { id = 'C_THREAD', name = 'threads', has_unreads = false }
+state.thread_parent = { ts = '100.000100', text = 'older' }
+state.view_mode = 'thread'
+state.thread_messages = {}
+ui.refresh_thread()
+local replies_once = count_method('conversations.replies')
+if replies_once ~= replies_before + 1 then
+  fail('first thread refresh did not fetch replies')
+end
+if count_method('conversations.history') ~= history_once then
+  fail('thread refresh issued conversations.history')
+end
+local thread_tick = vim.api.nvim_buf_get_changedtick(state.messages_buf)
+ui.refresh_thread()
+if count_method('conversations.replies') ~= replies_once then
+  fail('second thread refresh issued conversations.replies')
+end
+if count_method('conversations.history') ~= history_once then
+  fail('second thread refresh issued conversations.history')
+end
+if vim.api.nvim_buf_get_changedtick(state.messages_buf) ~= thread_tick then
+  fail('second thread refresh rebuilt the message buffer')
+end
+line('thread_refresh_skips_unchanged=true')
+
+if plugin.get_state().connected then
+  plugin.disconnect()
+end
+plugin.open()
+local opened = false
+for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf):find('[Slack]', 1, true) then
+    opened = true
+    break
+  end
+end
+if not opened then
+  fail('open() returned before the Slack UI existed')
+end
+if not plugin.get_state().connected then
+  fail('open() did not finish authentication before returning')
+end
+line('open_waits_for_auth_not_a_timer=true')
 
 for _, call in ipairs(calls()) do
   if argv_of(call):find(dummy, 1, true) then

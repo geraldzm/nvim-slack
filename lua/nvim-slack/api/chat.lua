@@ -8,7 +8,6 @@ function M.post_message(channel_id, text, callback, options)
   local params = {
     channel = channel_id,
     text = text,
-    as_user = true, -- Post as the authenticated user
   }
 
   -- Add optional parameters
@@ -36,7 +35,6 @@ function M.update(channel_id, timestamp, text, callback)
     channel = channel_id,
     ts = timestamp,
     text = text,
-    as_user = true,
   }, function(data, error)
     if error then
       callback(nil, error)
@@ -52,7 +50,6 @@ function M.delete(channel_id, timestamp, callback)
   api.api_request('chat.delete', {
     channel = channel_id,
     ts = timestamp,
-    as_user = true,
   }, function(data, error)
     if error then
       callback(nil, error)

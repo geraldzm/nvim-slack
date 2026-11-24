@@ -21,10 +21,14 @@ function M.setup(opts)
   require('nvim-slack.debug')
 end
 
--- Connect to Slack workspace
-function M.connect()
+-- Connect to Slack workspace. on_done runs when auth.test finishes, including
+-- when curl returns in this same call, so callers do not sleep for a timer.
+function M.connect(on_done)
   if state.connected then
     vim.notify('Already connected to Slack', vim.log.levels.INFO)
+    if on_done then
+      on_done(true)
+    end
     return
   end
 
@@ -32,18 +36,21 @@ function M.connect()
 
   if not token then
     vim.notify('No Slack token configured. Please set token in setup() or use :SlackAuth', vim.log.levels.ERROR)
+    if on_done then
+      on_done(false, 'No Slack token configured')
+    end
     return
   end
-
-  -- Connecting silently
 
   api.connect(token, function(success, error)
     if success then
       state.connected = true
       state.api = api
-      -- Connected successfully
-    else
+    elseif not on_done then
       vim.notify('Failed to connect to Slack: ' .. (error or 'Unknown error'), vim.log.levels.ERROR)
+    end
+    if on_done then
+      on_done(success, error)
     end
   end)
 end
@@ -78,23 +85,22 @@ end
 
 -- Open Slack buffer
 function M.open()
-  if not state.connected then
-    -- Connect silently
-    M.connect()
-    -- Wait a moment for connection to complete
-    vim.defer_fn(function()
-      if state.connected then
-        local ui = require('nvim-slack.ui.buffer')
-        ui.open()
-      else
-        vim.notify('Failed to connect to Slack. Check your token configuration.', vim.log.levels.ERROR)
-      end
-    end, 1000)
+  local function show()
+    require('nvim-slack.ui.buffer').open()
+  end
+
+  if state.connected then
+    show()
     return
   end
 
-  local ui = require('nvim-slack.ui.buffer')
-  ui.open()
+  M.connect(function(success)
+    if success then
+      show()
+    else
+      vim.notify('Failed to connect to Slack. Check your token configuration.', vim.log.levels.ERROR)
+    end
+  end)
 end
 
 -- Get current state (for debugging and other modules)
