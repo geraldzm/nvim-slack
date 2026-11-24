@@ -171,8 +171,8 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 #### Messages View (right pane)
 | Key | Action |
 |-----|--------|
-| `j` | Select next message (move cursor down) |
-| `k` | Select previous message (move cursor up) |
+| `j` | Move down one line |
+| `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
 | `h` | Go back to channel list |
 | `r` | Refresh messages in current channel |

@@ -77,6 +77,10 @@ local state = {
   filter_matches = nil,
   filter_win = nil,
   filter_buf = nil,
+
+  -- Stay on the newest line until the reader moves up.
+  follow_bottom = true,
+  rendering = false,
 }
 
 local function newest_ts(messages)
@@ -247,8 +251,19 @@ function M.setup_message_buffer()
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.messages_win })
     vim.api.nvim_set_option_value('wrap', true, { win = state.messages_win })
     vim.api.nvim_set_option_value('linebreak', true, { win = state.messages_win })
+    -- The global scrolloff keeps the cursor centered. In this short pane that
+    -- scrolls the whole chat on every j or k.
+    vim.api.nvim_set_option_value('scrolloff', 0, { win = state.messages_win })
+    pcall(vim.api.nvim_set_option_value, 'smoothscroll', true, { win = state.messages_win })
     vim.api.nvim_set_option_value('winbar', '%#SlackLocation# Slack', { win = state.messages_win })
   end
+
+  vim.api.nvim_create_autocmd('CursorMoved', {
+    buffer = buf,
+    callback = function()
+      M.sync_selected_message()
+    end,
+  })
 
   -- Keymaps
   local opts = { buffer = buf, silent = true }
@@ -257,9 +272,15 @@ function M.setup_message_buffer()
       vim.api.nvim_set_current_win(state.channels_win)
     end
   end, opts)
-  vim.keymap.set('n', 'j', function() M.move_message_cursor(1) end, opts)
-  vim.keymap.set('n', 'k', function() M.move_message_cursor(-1) end, opts)
-  vim.keymap.set('n', 'G', function() M.scroll_messages_bottom() end, opts)
+  -- Screen lines, not the next message. Rebuilding the buffer here is what
+  -- made the viewport jump.
+  vim.keymap.set('n', 'j', function() M.move_message_cursor(vim.v.count1) end, opts)
+  vim.keymap.set('n', 'k', function() M.move_message_cursor(-vim.v.count1) end, opts)
+  vim.keymap.set('n', 'G', function()
+    state.follow_bottom = true
+    M.scroll_messages_bottom()
+    M.sync_selected_message()
+  end, opts)
   vim.keymap.set('n', 'r', function()
     if state.view_mode == 'thread' then
       M.refresh_thread({ force = true })
@@ -334,6 +355,7 @@ function M.refresh_channels()
     -- Auto-select first channel
     if #channels > 0 and not state.current_channel then
       state.channel_cursor = 1
+      state.follow_bottom = true
       M.open_channel()
     end
   end)
@@ -767,8 +789,15 @@ function M.open_channel()
   local channel = state.channels[state.channel_cursor]
   state.current_channel = channel
   state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.thread_ts = nil
+  state.is_thread_reply = false
+  state.selected_message = nil
+  state.follow_bottom = true
 
   M.refresh_messages()
+  M.update_location_bar()
 end
 
 -- Refresh messages for current channel.
@@ -844,12 +873,90 @@ function M.refresh_thread(opts)
   end)
 end
 
+local function saved_message_view()
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return nil
+  end
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local topline = vim.api.nvim_win_call(win, function()
+    return vim.fn.line('w0')
+  end)
+  return { cursor = cursor, topline = topline }
+end
+
+local function restore_message_view(saved)
+  local win = state.messages_win
+  if not saved or not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  local count = vim.api.nvim_buf_line_count(state.messages_buf)
+  local line = math.max(1, math.min(count, saved.cursor[1]))
+  pcall(vim.api.nvim_win_set_cursor, win, { line, saved.cursor[2] or 0 })
+  pcall(vim.api.nvim_win_call, win, function()
+    vim.fn.winrestview({ topline = saved.topline, lnum = line })
+  end)
+end
+
+function M.highlight_selected_message()
+  local buf = state.messages_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local ns = vim.api.nvim_create_namespace('slack_messages')
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  if not state.selected_message then
+    return
+  end
+  for line_num, msg_info in pairs(state.message_timestamps) do
+    if msg_info.ts == state.selected_message.ts then
+      vim.api.nvim_buf_set_extmark(buf, ns, line_num - 1, 0, {
+        end_row = line_num - 1,
+        hl_eol = true,
+        hl_group = 'SlackMessageSelected',
+      })
+    end
+  end
+end
+
+function M.sync_selected_message()
+  if state.rendering then
+    return
+  end
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) or not state.messages_buf then
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(win)[1]
+  local best_line = nil
+  local best = nil
+  for start_line, info in pairs(state.message_timestamps) do
+    if start_line <= line and (not best_line or start_line > best_line) then
+      best_line = start_line
+      best = info
+    end
+  end
+  state.selected_message = best
+  if best_line then
+    state.message_cursor = best_line
+  end
+  local last = vim.api.nvim_buf_line_count(state.messages_buf)
+  state.follow_bottom = line >= last
+  M.highlight_selected_message()
+end
+
 -- Render messages
-function M.render_messages()
+function M.render_messages(opts)
+  opts = opts or {}
   if not state.messages_buf or not vim.api.nvim_buf_is_valid(state.messages_buf) then
     return
   end
+  if not state.current_channel then
+    return
+  end
 
+  local saved = saved_message_view()
+  state.rendering = true
   vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
 
   local lines = {}
@@ -922,28 +1029,19 @@ function M.render_messages()
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
 
-  -- Apply highlights
-  local ns = vim.api.nvim_create_namespace('slack_messages')
-  vim.api.nvim_buf_clear_namespace(state.messages_buf, ns, 0, -1)
-
-  -- Highlight selected message
-  if state.selected_message then
-    for line_num, msg_info in pairs(state.message_timestamps) do
-      if msg_info.ts == state.selected_message.ts then
-        vim.api.nvim_buf_set_extmark(state.messages_buf, ns, line_num - 1, 0,
-          { end_row = line_num - 1, hl_eol = true, hl_group = 'SlackMessageSelected' })
-      end
-    end
-  end
-
-  -- Scroll to bottom only on initial load
-  if state.message_cursor == 1 then
-    M.scroll_messages_bottom()
-  end
-
   state.buffer_view = 'channel'
   state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
   state.buffer_thread_key = nil
+  state.rendering = false
+  M.highlight_selected_message()
+
+  if opts.preserve_view then
+    restore_message_view(saved)
+  elseif state.follow_bottom ~= false then
+    M.scroll_messages_bottom()
+  else
+    restore_message_view(saved)
+  end
 end
 
 -- Navigation functions
@@ -958,37 +1056,15 @@ function M.move_message_cursor(delta)
     return
   end
 
-  local current = vim.api.nvim_win_get_cursor(win)[1]
-  local new_pos = current
-
-  -- Find next/prev message
-  if delta > 0 then
-    -- Moving down - find next message
-    for line = current + 1, vim.api.nvim_buf_line_count(state.messages_buf) do
-      if state.message_timestamps[line] then
-        new_pos = line
-        break
-      end
-    end
-  else
-    -- Moving up - find previous message
-    for line = current - 1, 1, -1 do
-      if state.message_timestamps[line] then
-        new_pos = line
-        break
-      end
-    end
+  local count = math.abs(delta)
+  if count < 1 then
+    count = 1
   end
-
-  -- Update cursor position
-  vim.api.nvim_win_set_cursor(win, { new_pos, 0 })
-
-  -- Update selected message
-  state.selected_message = state.message_timestamps[new_pos]
-  state.message_cursor = new_pos
-
-  -- Re-render to update selection highlight
-  M.render_messages()
+  local motion = delta < 0 and 'gk' or 'gj'
+  vim.api.nvim_win_call(win, function()
+    vim.cmd('normal! ' .. count .. motion)
+  end)
+  M.sync_selected_message()
 end
 
 function M.scroll_messages(delta)
@@ -1261,15 +1337,22 @@ function M.open_thread()
   -- Can open thread for any message, not just those with replies
   state.thread_parent = state.selected_message
   state.view_mode = 'thread'
+  state.follow_bottom = true
   M.refresh_thread({ force = true })
 end
 
 -- Render thread view
-function M.render_thread()
+function M.render_thread(opts)
+  opts = opts or {}
   if not state.messages_buf or not vim.api.nvim_buf_is_valid(state.messages_buf) then
     return
   end
+  if not state.current_channel then
+    return
+  end
 
+  local saved = saved_message_view()
+  state.rendering = true
   vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
 
   local lines = {}
@@ -1335,28 +1418,22 @@ function M.render_thread()
   vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
 
-  -- Apply highlights
-  local ns = vim.api.nvim_create_namespace('slack_messages')
-  vim.api.nvim_buf_clear_namespace(state.messages_buf, ns, 0, -1)
-
-  -- Highlight selected message
-  if state.selected_message then
-    for line_num, msg_info in pairs(state.message_timestamps) do
-      if msg_info.ts == state.selected_message.ts then
-        vim.api.nvim_buf_set_extmark(state.messages_buf, ns, line_num - 1, 0,
-          { end_row = line_num - 1, hl_eol = true, hl_group = 'SlackMessageSelected' })
-      end
-    end
-  end
-
-  -- Scroll to bottom
-  M.scroll_messages_bottom()
-
   local parent = state.thread_parent
   local thread_ts = parent and (parent.thread_ts or parent.ts) or nil
   state.buffer_view = 'thread'
   state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
   state.buffer_thread_key = thread_ts and (state.buffer_channel_id .. '\0' .. tostring(thread_ts)) or nil
+  state.rendering = false
+  M.highlight_selected_message()
+  M.update_location_bar()
+
+  if opts.preserve_view then
+    restore_message_view(saved)
+  elseif state.follow_bottom ~= false then
+    M.scroll_messages_bottom()
+  else
+    restore_message_view(saved)
+  end
 end
 
 -- Go back from thread view
@@ -1365,6 +1442,10 @@ function M.go_back()
     state.view_mode = 'channel'
     state.thread_messages = {}
     state.thread_parent = nil
+    state.thread_ts = nil
+    state.is_thread_reply = false
+    state.selected_message = nil
+    state.follow_bottom = true
     M.render_messages()
   end
 end
@@ -1440,11 +1521,12 @@ require('nvim-slack.api.users').set_cache_listener(function()
     M.render_channels()
   end
   M.update_location_bar()
-  if state.messages_buf and vim.api.nvim_buf_is_valid(state.messages_buf) and state.current_channel then
+  if state.messages_buf and vim.api.nvim_buf_is_valid(state.messages_buf) and state.current_channel and not state.rendering then
+    local paint = { preserve_view = true }
     if state.view_mode == 'thread' and state.thread_parent then
-      M.render_thread()
+      M.render_thread(paint)
     elseif state.view_mode == 'channel' then
-      M.render_messages()
+      M.render_messages(paint)
     end
   end
   M.resolve_missing_dm_users()

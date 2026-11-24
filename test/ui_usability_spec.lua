@@ -1,4 +1,4 @@
--- UI behavior covered one fix at a time.
+-- Channel names, composer height, fuzzy finder, location bar, and j/k motion.
 -- A curl stub stands in for Slack. The real token file is not read.
 --
 -- Run:
@@ -94,6 +94,7 @@ state.channels = {
   { id = 'D_ZED', is_im = true, user = 'U_ZED', has_unreads = false },
 }
 state.channel_cursor = 1
+state.filter_query = nil
 ui.render_channels()
 local function channel_text()
   return table.concat(vim.api.nvim_buf_get_lines(state.channels_buf, 0, -1, false), '\n')
@@ -120,6 +121,38 @@ if not named then
   fail('sidebar did not replace the pending name after users.list')
 end
 line('names_without_moving=true')
+
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.follow_bottom = false
+state.selected_message = nil
+state.messages = {
+  { type = 'message', user = 'U_ZED', text = 'line-one', ts = '1.000' },
+  { type = 'message', user = 'U_ZED', text = 'line-two', ts = '2.000' },
+}
+ui.render_messages()
+vim.api.nvim_set_current_win(state.messages_win)
+vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
+local tick = vim.api.nvim_buf_get_changedtick(state.messages_buf)
+local before_line = vim.api.nvim_win_get_cursor(state.messages_win)[1]
+ui.move_message_cursor(1)
+local after_line = vim.api.nvim_win_get_cursor(state.messages_win)[1]
+local moved = vim.api.nvim_buf_get_lines(state.messages_buf, after_line - 1, after_line, false)[1] or ''
+line('cursor ' .. before_line .. ' -> ' .. after_line .. ' text=' .. moved)
+if vim.api.nvim_get_option_value('scrolloff', { win = state.messages_win }) ~= 0 then
+  fail('message pane still uses the global scrolloff')
+end
+if after_line ~= before_line + 1 then
+  fail('j jumped ' .. (after_line - before_line) .. ' lines')
+end
+if vim.api.nvim_buf_get_changedtick(state.messages_buf) ~= tick then
+  fail('j rebuilt the message buffer')
+end
+if not moved:find('line-one', 1, true) or moved:find('line-two', 1, true) then
+  fail('j did not land on the next screen line: ' .. moved)
+end
+line('jk_moves_one_line=true')
 
 state.channels = {
   { id = 'C_ALPHA', name = 'alpha' },
@@ -163,6 +196,7 @@ state.thread_messages = {
   { type = 'message', user = 'U_ZED', text = 'parent snippet here', ts = '1.000' },
   { type = 'message', user = 'U_ZED', text = 'reply body', ts = '2.000' },
 }
+state.follow_bottom = true
 ui.render_thread()
 local bar = vim.api.nvim_get_option_value('winbar', { win = state.messages_win })
 line('WINBAR ' .. bar)
