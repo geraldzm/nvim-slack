@@ -80,6 +80,9 @@ This tells Slack what your app can do as you.
 - `channels:write` - Join/leave channels
 - `reactions:read` - See emoji reactions
 - `reactions:write` - Add emoji reactions
+- `files:read` - See files shared with you and download them
+
+Adding `files:read` to an app that is already installed requires reinstalling it to the workspace.
 
 ### Step 3: Install App to Workspace
 
@@ -179,6 +182,9 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | Update your message when you changed it. Otherwise open the thread |
+| `gf` | Download the file on this line. One file on the message downloads from anywhere on it |
+
+A shared file is a line under the message, `File: traces.zip  19 MB`. The download goes to `~/Downloads` when that folder exists, otherwise the current directory. An existing file is kept and the new one gets a numeric suffix.
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter, to send the update. Enter on a message you did not change opens its thread. Other people's messages stay as they are.
 

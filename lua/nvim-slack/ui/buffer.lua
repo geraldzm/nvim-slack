@@ -282,6 +282,7 @@ function M.setup_message_buffer()
     end
   end, opts)
   vim.keymap.set('n', 'n', function() M.go_back() end, opts)
+  vim.keymap.set('n', 'gf', function() M.download_message_file() end, opts)
   -- Own messages are edited here. Anyone else's text still jumps to the composer.
   local edit_keys = { i = 'i', a = 'a', I = 'I', A = 'A', o = 'o', O = 'O', ['<Insert>'] = 'insert' }
   for key, how in pairs(edit_keys) do
@@ -685,24 +686,38 @@ local function append_message(lines, marks, msg, users, opts)
     mark(marks, row, suffix_at, suffix_at + #suffix, 'SlackThread')
   end
 
-  local text_lines = vim.split(msg.text or '', '\n')
-  if #text_lines == 0 then
-    text_lines = { '' }
-  end
+  local raw = msg.text or ''
+  local has_text = raw:gsub('%s', '') ~= ''
   local shown = {}
-  local body_start = #lines + 1
-  for _, text in ipairs(text_lines) do
-    local formatted, spans = display_text(text)
-    table.insert(shown, formatted)
-    local body = '    ' .. formatted
-    table.insert(lines, body)
-    if text ~= '' then
-      local brow = #lines
-      mark(marks, brow, 4, #body, 'SlackBody')
-      mark_mentions(marks, brow, body, 4, spans)
+  local body_start, body_end
+  if has_text then
+    local text_lines = vim.split(raw, '\n')
+    if #text_lines == 0 then
+      text_lines = { '' }
     end
+    body_start = #lines + 1
+    for _, text in ipairs(text_lines) do
+      local formatted, spans = display_text(text)
+      table.insert(shown, formatted)
+      local body = '    ' .. formatted
+      table.insert(lines, body)
+      if text ~= '' then
+        local brow = #lines
+        mark(marks, brow, 4, #body, 'SlackBody')
+        mark_mentions(marks, brow, body, 4, spans)
+      end
+    end
+    body_end = #lines
   end
-  local body_end = math.max(body_start, #lines)
+
+  -- File lines stay outside the editable body, so updating the text does not
+  -- send the filename back to Slack.
+  local files = require('nvim-slack.ui.files').list(msg)
+  for _, file in ipairs(files) do
+    local row_text = '    ' .. file.line
+    table.insert(lines, row_text)
+    mark(marks, #lines, 4, #row_text, 'SlackThread')
+  end
 
   if msg.reactions and #msg.reactions > 0 then
     local emoji_helper = require('nvim-slack.emoji')
@@ -721,7 +736,7 @@ local function append_message(lines, marks, msg, users, opts)
   end
 
   table.insert(lines, '')
-  return body_start, body_end, table.concat(shown, '\n')
+  return body_start, body_end, table.concat(shown, '\n'), files
 end
 
 -- Line number in the channel buffer -> index into state.channels.
@@ -857,7 +872,7 @@ function M.message_dirty()
   return false
 end
 
-local function remember_message(msg, header_line, body_start, body_end, display)
+local function remember_message(msg, header_line, body_start, body_end, display, files)
   local me = require('nvim-slack.api').get_user_info().user_id
   local rec = {
     ts = msg.ts,
@@ -868,6 +883,7 @@ local function remember_message(msg, header_line, body_start, body_end, display)
     header_line = header_line,
     body_start = body_start,
     body_end = body_end,
+    files = files,
     reactions = msg.reactions,
     thread_ts = msg.thread_ts,
     reply_count = msg.reply_count,
@@ -1264,6 +1280,50 @@ function M.sync_selected_message()
   M.highlight_selected_message()
 end
 
+-- Join/leave notices stay hidden. A shared file is a normal message with an
+-- empty body, or an older file_share subtype.
+local function visible_message(msg)
+  if type(msg) ~= 'table' or msg.type ~= 'message' or msg.hidden then
+    return false
+  end
+  if not msg.subtype or msg.subtype == 'file_share' then
+    return true
+  end
+  return type(msg.files) == 'table' and #msg.files > 0
+end
+
+function M.download_message_file(opts)
+  M.sync_selected_message()
+  local rec = state.selected_message
+  local files = rec and rec.files or {}
+  local win = state.messages_win
+  local text = ''
+  if win and vim.api.nvim_win_is_valid(win) and state.messages_buf then
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    local line = vim.api.nvim_buf_get_lines(state.messages_buf, row - 1, row, false)[1] or ''
+    text = line:gsub('^    ', '', 1)
+  end
+  local file = nil
+  for _, item in ipairs(files) do
+    if text == item.line then
+      file = item
+      break
+    end
+  end
+  if not file and #files == 1 then
+    file = files[1]
+  end
+  if not file then
+    if #files > 1 then
+      vim.notify('Move onto a file and press gf', vim.log.levels.WARN)
+    else
+      vim.notify('This message has no file', vim.log.levels.WARN)
+    end
+    return
+  end
+  require('nvim-slack.ui.files').download(file, opts)
+end
+
 -- Render messages
 function M.render_messages(opts)
   opts = opts or {}
@@ -1293,12 +1353,12 @@ function M.render_messages(opts)
 
   -- Messages
   for _, msg in ipairs(state.messages) do
-    if msg.type == 'message' and not msg.subtype then
+    if visible_message(msg) then
       local message_start_line = #lines + 1
-      local body_start, body_end, display = append_message(lines, marks, msg, users, {
+      local body_start, body_end, display, files = append_message(lines, marks, msg, users, {
         show_replies = true,
       })
-      remember_message(msg, message_start_line, body_start, body_end, display)
+      remember_message(msg, message_start_line, body_start, body_end, display, files)
     end
   end
 
@@ -1581,10 +1641,10 @@ function M.render_thread(opts)
   for i, msg in ipairs(state.thread_messages) do
     if msg.type == 'message' then
       local message_start_line = #lines + 1
-      local body_start, body_end, display = append_message(lines, marks, msg, users, {
+      local body_start, body_end, display, files = append_message(lines, marks, msg, users, {
         original = i == 1,
       })
-      remember_message(msg, message_start_line, body_start, body_end, display)
+      remember_message(msg, message_start_line, body_start, body_end, display, files)
     end
   end
 

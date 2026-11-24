@@ -44,10 +44,17 @@ n = len(os.listdir(call_dir))
 argv = open("/proc/self/cmdline", "rb").read().split(b"\0")
 stdin = sys.stdin.buffer.read()
 text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
-open(os.path.join(call_dir, "call-%d.txt" % n), "w").write("ARGV\n" + text_argv + "\nSTDIN\n" + stdin.decode("utf-8", "replace") + "\n")
+text_stdin = stdin.decode("utf-8", "replace")
+open(os.path.join(call_dir, "call-%d.txt" % n), "w").write("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\n")
+args = [a.decode("utf-8", "replace") for a in argv if a]
+for i, arg in enumerate(args):
+    if arg == "-o" and i + 1 < len(args):
+        open(args[i + 1], "wb").write(b"PK\x03\x04zip")
 body = '{"ok":true,"user_id":"U_SELF","user":"self","team_id":"T1","team":"Team"}'
 if "users.list" in text_argv:
     body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
+elif "files.info" in text_argv:
+    body = '{"ok":true,"file":{"id":"F_ONLY","name":"alone.zip","size":5,"mode":"hosted","is_external":false,"url_private_download":"https://files.slack.com/files-pri/T1-F_ONLY/download/alone.zip"}}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -934,6 +941,148 @@ if not dated:find('[' .. shown .. ']', 1, true) then
   fail('message time is not dd/mm/yy hh:mm: ' .. dated)
 end
 line('message_date=true')
+
+vim.api.nvim_set_current_win(state.messages_win)
+local gf = vim.fn.maparg('gf', 'n', false, true)
+if gf.buffer ~= 1 then
+  fail('gf does not download a file')
+end
+local zip_url = 'https://files.slack.com/files-pri/T1-F_ZIP/download/traces.zip'
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.follow_bottom = false
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.messages = {
+  {
+    type = 'message',
+    subtype = 'file_share',
+    user = 'U_SELF',
+    text = '',
+    ts = '6.000',
+    files = {
+      {
+        id = 'F_ZIP',
+        name = 'traces.zip',
+        size = 19 * 1024 * 1024,
+        mode = 'hosted',
+        is_external = false,
+        url_private_download = zip_url,
+      },
+    },
+  },
+  {
+    type = 'message',
+    user = 'U_ZED',
+    text = 'here is the zip',
+    ts = '7.000',
+    files = {
+      {
+        id = 'F_NOTE',
+        name = 'notes.txt',
+        size = 12,
+        mode = 'hosted',
+        is_external = false,
+        url_private_download = 'https://files.slack.com/files-pri/T1-F_NOTE/download/notes.txt',
+      },
+      {
+        id = 'F_EXT',
+        name = 'remote.bin',
+        mode = 'external',
+        is_external = true,
+        filetype = 'remote',
+        url_private = 'https://example.com/remote.bin?token=secret',
+      },
+    },
+  },
+  { type = 'message', subtype = 'channel_join', user = 'U_ZED', text = 'joined', ts = '8.000' },
+}
+ui.render_messages({ ignore_edits = true })
+local filed = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+if not filed:find('File: traces.zip  19 MB', 1, true) then
+  fail('a shared zip was not shown: ' .. filed)
+end
+if not filed:find('here is the zip', 1, true) or not filed:find('File: notes.txt  12 B', 1, true) then
+  fail('a file comment lost its text or its file: ' .. filed)
+end
+if not filed:find('File: remote.bin', 1, true) then
+  fail('an external file was hidden: ' .. filed)
+end
+if filed:find('joined', 1, true) then
+  fail('a join notice was shown with the files')
+end
+vim.api.nvim_set_current_win(state.messages_win)
+local zip_row = line_with('File: traces.zip')
+if not zip_row then
+  fail('zip line missing')
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { zip_row, 4 })
+ui.sync_selected_message()
+local download_dir = scratch .. '/downloads'
+vim.fn.mkdir(download_dir, 'p')
+local seen_files = call_set()
+ui.download_message_file({ dir = download_dir })
+local saved = download_dir .. '/traces.zip'
+if vim.fn.filereadable(saved) == 0 then
+  fail('traces.zip was not saved')
+end
+local blob = table.concat(vim.fn.readfile(saved, 'b'), '')
+if blob:sub(1, 2) ~= 'PK' then
+  fail('saved file is not the download')
+end
+local fetched = false
+for _, body in ipairs(new_calls(seen_files)) do
+  local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
+  local stdin = body:match('STDIN\n(.*)') or ''
+  if argv:find(zip_url, 1, true) and stdin:find('Authorization: Bearer ' .. dummy, 1, true) then
+    fetched = true
+    if argv:find(dummy, 1, true) then
+      fail('file download put the bearer on curl argv')
+    end
+  end
+end
+if not fetched then
+  fail('gf did not fetch the Slack file: ' .. table.concat(new_calls(seen_files), '\n---\n'))
+end
+local note_row = line_with('here is the zip')
+vim.api.nvim_win_set_cursor(state.messages_win, { note_row, 4 })
+ui.sync_selected_message()
+if ui.download_message_file({ dir = download_dir }) ~= nil then
+  -- two files, cursor on the text: must not download either
+end
+local after_note = vim.fn.readdir(download_dir)
+for _, name in ipairs(after_note) do
+  if name ~= 'traces.zip' and name ~= 'traces.zip.part' then
+    fail('gf on a multi-file message downloaded ' .. name)
+  end
+end
+local external_row = line_with('File: remote.bin')
+vim.api.nvim_win_set_cursor(state.messages_win, { external_row, 4 })
+ui.sync_selected_message()
+local seen_external = call_set()
+ui.download_message_file({ dir = download_dir })
+if #new_calls(seen_external) ~= 0 then
+  fail('an external file was fetched with the Slack token')
+end
+local id_only = { id = 'F_ONLY', name = 'alone.zip', line = 'File: alone.zip' }
+local seen_info = call_set()
+require('nvim-slack.ui.files').download(id_only, { dir = download_dir })
+local informed = false
+local downloaded_id = false
+for _, body in ipairs(new_calls(seen_info)) do
+  if body:find('files.info', 1, true) and body:find('F_ONLY', 1, true) then
+    informed = true
+  end
+  if body:find('https://files.slack.com/files-pri/T1-F_ONLY/download/alone.zip', 1, true) then
+    downloaded_id = true
+  end
+end
+if not informed or not downloaded_id then
+  fail('a file id was not resolved before download: ' .. table.concat(new_calls(seen_info), '\n---\n'))
+end
+if vim.fn.filereadable(download_dir .. '/alone.zip') == 0 then
+  fail('alone.zip was not saved')
+end
+line('file_download=true')
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')

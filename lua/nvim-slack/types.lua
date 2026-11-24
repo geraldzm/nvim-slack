@@ -17,6 +17,7 @@
 ---@field subtype string?
 ---@field thread_ts string?
 ---@field reply_count number?
+---@field files table[]?
 ---@field reactions SlackReaction[]?
 
 ---@class SlackReaction
