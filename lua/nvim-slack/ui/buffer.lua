@@ -186,7 +186,8 @@ function M.setup_channel_buffer()
   -- Window options
   if state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
     vim.api.nvim_set_option_value('number', false, { win = state.channels_win })
-    vim.api.nvim_set_option_value('relativenumber', false, { win = state.channels_win })
+    vim.api.nvim_set_option_value('relativenumber', true, { win = state.channels_win })
+    vim.api.nvim_set_option_value('numberwidth', 2, { win = state.channels_win })
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.channels_win })
     vim.api.nvim_set_option_value('wrap', false, { win = state.channels_win })
     vim.api.nvim_set_option_value('winfixwidth', true, { win = state.channels_win })

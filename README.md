@@ -159,7 +159,7 @@ The direction is relative to the window you are in. From the chat, left moves to
 | `r` | Refresh channel list |
 | `q` | Close Slack |
 
-The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. The chat shows relative line numbers.
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. The channel list and the chat show relative line numbers.
 
 #### Messages View (right pane)
 | Key | Action |

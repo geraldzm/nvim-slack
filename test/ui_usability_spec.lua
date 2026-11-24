@@ -91,6 +91,12 @@ line('composer_stays_one_line=true')
 if not vim.api.nvim_get_option_value('relativenumber', { win = state.messages_win }) then
   fail('chat pane has no relative numbers')
 end
+if not vim.api.nvim_get_option_value('relativenumber', { win = state.channels_win }) then
+  fail('channel list has no relative numbers')
+end
+if vim.api.nvim_get_option_value('number', { win = state.channels_win }) then
+  fail('channel list shows absolute numbers')
+end
 
 -- Slack must not own Ctrl-hjkl. vim-tmux-navigator moves to the next Neovim
 -- window and, when that window does not change, forwards the key to tmux.
