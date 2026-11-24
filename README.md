@@ -2,6 +2,8 @@
 
 A Neovim plugin for interacting with Slack directly from your editor.
 
+Maintained by [Gerald Zamora](https://github.com/geraldzm). This project started from [albertofp/nvim-slack](https://github.com/albertofp/nvim-slack) by Alberto Fontenelle Pluecker.
+
 ## Features
 
 - Connect to Slack workspaces using Web API
@@ -28,14 +30,15 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-  'albertopfp/nvim-slack',
+  'geraldzm/nvim-slack',
+  cmd = 'Slack',
   config = function()
-    require('nvim-slack').setup({
-      token = 'xapp-1-YOUR-APP-TOKEN'
-    })
+    require('nvim-slack').setup({})
   end
 }
 ```
+
+`cmd = 'Slack'` keeps the plugin unloaded until you run `:Slack`. Do not put the token in this file. Use `~/.config/nvim/slack-token` or `SLACK_APP_TOKEN`, as described under Token Security. The value must be a User OAuth Token (`xoxp-`).
 
 ## Setup - Complete Authentication Guide
 
@@ -110,7 +113,7 @@ require('nvim-slack').setup({
 
 ```lua
 require('nvim-slack').setup({
-  -- Required
+  -- Optional when SLACK_APP_TOKEN or ~/.config/nvim/slack-token is set
   token = 'xoxp-...', -- Your Slack user token
   
   -- Optional (shown with defaults)
@@ -241,6 +244,13 @@ This plugin is in early development. Current features:
 - ✅ Emoji reactions
 - ✅ Direct messages and group messages
 
+## Credits
+
+Alberto Fontenelle Pluecker wrote the original plugin and published it at [albertofp/nvim-slack](https://github.com/albertofp/nvim-slack). That repository is the starting point for this one. Gerald Zamora maintains this copy.
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
+
+Copyright (c) 2025 Alberto Fontenelle Pluecker  
+Copyright (c) 2026 Gerald Zamora
