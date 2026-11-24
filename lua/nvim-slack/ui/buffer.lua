@@ -135,12 +135,11 @@ function M.open()
   -- Go back to channels window
   vim.api.nvim_set_current_win(state.channels_win)
 
-  -- Load initial data
-  M.refresh_channels()
-  
-  -- Populate user cache for name resolution
+  -- Names first, then the channel list, so the first paint is not user ids.
   local users = require('nvim-slack.api.users')
-  users.populate_cache()
+  users.populate_cache(function()
+    M.refresh_channels()
+  end)
 
   -- Set up autocommands
   M.setup_autocmds()
@@ -292,6 +291,7 @@ function M.refresh_channels()
 
     state.channels = channels
     M.render_channels()
+    M.resolve_missing_dm_users()
 
     -- Auto-select first channel
     if #channels > 0 and not state.current_channel then
@@ -299,6 +299,23 @@ function M.refresh_channels()
       M.open_channel()
     end
   end)
+end
+
+-- One missing direct-message name per turn. users.list covers the usual case
+-- before the first paint; this fills anyone that page did not include.
+function M.resolve_missing_dm_users()
+  local users = require('nvim-slack.api.users')
+  if not users.is_loaded() then
+    return
+  end
+  for _, channel in ipairs(state.channels) do
+    if channel.is_im and channel.user and not users.is_cached(channel.user) and not users.is_failed(channel.user) then
+      users.info(channel.user, function() end)
+      if users.is_cached(channel.user) then
+        return
+      end
+    end
+  end
 end
 
 -- Sidebar label for a group DM. A shared name prefix must not be the only
@@ -340,6 +357,33 @@ local function fit_keep_tail(label, limit)
   return '...' .. label:sub(-(limit - 3))
 end
 
+local function im_row_label(channel, users)
+  if not channel.user or channel.user == '' then
+    return '@direct'
+  end
+  if users.is_cached(channel.user) then
+    return fit_keep_tail('@' .. users.get_display_name(channel.user), 40)
+  end
+  if users.is_failed(channel.user) then
+    return fit_keep_tail('@' .. channel.user, 40)
+  end
+  return '@...'
+end
+
+local function row_label(channel, users)
+  if channel.is_im then
+    return im_row_label(channel, users)
+  end
+  if channel.is_mpim then
+    return mpim_row_label(channel)
+  end
+  local name = '#' .. (channel.name or channel.id or 'channel')
+  if #name > 25 then
+    name = name:sub(1, 22) .. '...'
+  end
+  return name
+end
+
 -- Render channel list
 function M.render_channels()
   if not state.channels_buf or not vim.api.nvim_buf_is_valid(state.channels_buf) then
@@ -361,20 +405,7 @@ function M.render_channels()
       prefix = '● '
     end
 
-    local name = channel.name
-    if channel.is_im then
-      -- Use get_display_name so the unique handle survives a shared full name.
-      local username = channel.user and users.get_display_name(channel.user) or 'direct'
-      name = fit_keep_tail('@' .. username, 40)
-    elseif channel.is_mpim then
-      name = mpim_row_label(channel)
-    else
-      name = '#' .. name
-      -- Truncate long public and private channel names. Group DMs are handled above.
-      if #name > 25 then
-        name = name:sub(1, 22) .. '...'
-      end
-    end
+    local name = row_label(channel, users)
 
     local line = prefix .. name
     if i == state.channel_cursor then
@@ -1081,5 +1112,12 @@ end
 -- Define highlight groups
 vim.api.nvim_set_hl(0, 'SlackChannelSelected', { bold = true, fg = '#00ff00' })
 vim.api.nvim_set_hl(0, 'SlackMessageSelected', { bg = '#333333' })
+
+require('nvim-slack.api.users').set_cache_listener(function()
+  if state.channels_buf and vim.api.nvim_buf_is_valid(state.channels_buf) then
+    M.render_channels()
+  end
+  M.resolve_missing_dm_users()
+end)
 
 return M

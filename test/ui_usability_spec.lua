@@ -1,0 +1,116 @@
+-- UI behavior covered one fix at a time.
+-- A curl stub stands in for Slack. The real token file is not read.
+--
+-- Run:
+--   nvim --clean --headless -u NONE --cmd 'set rtp^=<plugin-root>' \
+--     -c 'luafile test/ui_usability_spec.lua'
+
+local dummy = 'xoxp-dummy-not-a-secret'
+local report = {}
+
+local function line(s)
+  table.insert(report, s)
+end
+
+local function finish(ok)
+  local text = table.concat(report, '\n') .. '\n'
+  io.stdout:write(text)
+  io.stdout:flush()
+  if ok then
+    vim.cmd('qa!')
+  end
+  vim.cmd('cquit 1')
+end
+
+local function fail(msg)
+  line('FAIL ' .. msg)
+  finish(false)
+end
+
+local scratch = vim.fn.tempname()
+vim.fn.mkdir(scratch, 'p')
+local stub_dir = scratch .. '/bin'
+local call_dir = scratch .. '/calls'
+vim.fn.mkdir(stub_dir, 'p')
+vim.fn.mkdir(call_dir, 'p')
+
+local stub = stub_dir .. '/curl'
+local stub_src = [[
+#!/usr/bin/python3
+import os, sys
+call_dir = os.environ["NVIM_SLACK_CURL_CALLS"]
+os.makedirs(call_dir, exist_ok=True)
+n = len(os.listdir(call_dir))
+argv = open("/proc/self/cmdline", "rb").read().split(b"\0")
+stdin = sys.stdin.buffer.read()
+text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
+open(os.path.join(call_dir, "call-%d.txt" % n), "w").write("ARGV\n" + text_argv + "\nSTDIN\n" + stdin.decode("utf-8", "replace") + "\n")
+body = '{"ok":true,"user_id":"U_SELF","user":"self","team_id":"T1","team":"Team"}'
+if "users.list" in text_argv:
+    body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}}]}'
+elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
+    body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
+sys.stdout.write(body + "\n200")
+]]
+vim.fn.writefile(vim.split(stub_src, '\n', { plain = true }), stub)
+vim.fn.setfperm(stub, 'rwxr-xr-x')
+vim.env.NVIM_SLACK_CURL_CALLS = call_dir
+vim.env.PATH = stub_dir .. ':' .. vim.env.PATH
+vim.env.SLACK_APP_TOKEN = dummy
+
+vim.o.columns = 120
+vim.o.lines = 40
+vim.o.equalalways = true
+
+local plugin = require('nvim-slack')
+plugin.setup({})
+plugin.open()
+
+local ui = require('nvim-slack.ui.buffer')
+local state = ui.get_state()
+
+local users = require('nvim-slack.api.users')
+users.clear_cache()
+state.channels = {
+  { id = 'D_ZED', is_im = true, user = 'U_ZED', has_unreads = false },
+}
+state.channel_cursor = 1
+ui.render_channels()
+local function channel_text()
+  return table.concat(vim.api.nvim_buf_get_lines(state.channels_buf, 0, -1, false), '\n')
+end
+local before = channel_text()
+line('ROWS_BEFORE')
+line(before)
+if before:find('U_ZED', 1, true) then
+  fail('sidebar showed the raw user id before names loaded')
+end
+if not before:find('@%.%.%.', 1, false) then
+  fail('sidebar did not show a pending name: ' .. before)
+end
+
+users.populate_cache(function() end)
+local named = false
+vim.wait(1000, function()
+  named = channel_text():find('zed', 1, true) ~= nil
+  return named
+end)
+line('ROWS_AFTER')
+line(channel_text())
+if not named then
+  fail('sidebar did not replace the pending name after users.list')
+end
+line('names_without_moving=true')
+
+for _, call in ipairs(vim.fn.readdir(call_dir)) do
+  local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
+  if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
+    local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
+    if argv:find(dummy, 1, true) then
+      fail('curl argv contains the dummy bearer')
+    end
+  end
+end
+
+line('OK')
+finish(true)
