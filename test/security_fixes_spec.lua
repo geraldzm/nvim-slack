@@ -651,9 +651,41 @@ local function assert_slack_windows(label)
   end
 end
 assert_slack_windows('first ui.open')
+local function reopen_message_text()
+  local live = ui.get_state()
+  if not live.messages_buf or not vim.api.nvim_buf_is_valid(live.messages_buf) then
+    return ''
+  end
+  return table.concat(vim.api.nvim_buf_get_lines(live.messages_buf, 0, -1, false), '\n')
+end
+local reopen_history = count_method('conversations.history')
+local reopened = reopen_message_text()
+if not reopened:find('alpha-older', 1, true) then
+  fail('ui.open left the new message buffer empty: [' .. reopened .. ']')
+end
 ui.open()
 assert_slack_windows('second ui.open')
+reopened = reopen_message_text()
+if not reopened:find('alpha-older', 1, true) then
+  fail('second ui.open left the message buffer empty: [' .. reopened .. ']')
+end
+state.channels = { channel_a }
+state.channel_cursor = 1
+state.current_channel = channel_a
+ui.open_channel()
+reopened = reopen_message_text()
+if not reopened:find('alpha-older', 1, true) or reopened:find('beta-older', 1, true) then
+  fail('open_channel after reopen did not keep channel A: [' .. reopened .. ']')
+end
+ui.refresh_messages()
+if count_method('conversations.history') ~= reopen_history then
+  fail('refresh of the channel already on screen issued conversations.history')
+end
+if reopen_message_text() ~= reopened then
+  fail('refresh of the channel already on screen changed the message buffer')
+end
 line('reopen_keeps_windows=true')
+line('reopen_shows_open_channel=true')
 
 for _, call in ipairs(calls()) do
   if argv_of(call):find(dummy, 1, true) then

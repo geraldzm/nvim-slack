@@ -147,6 +147,14 @@ function M.open()
 
   -- Start polling for updates
   start_polling()
+
+  -- The new message buffer is empty. Paint the channel or thread that was
+  -- open, using the loaded messages when they are already known.
+  if state.view_mode == 'thread' and state.thread_parent and state.current_channel then
+    M.refresh_thread()
+  elseif state.current_channel then
+    M.refresh_messages()
+  end
 end
 
 -- Setup channel list buffer
@@ -420,6 +428,12 @@ function M.refresh_messages(opts)
     return
   end
 
+  -- Buffer was recreated, but this channel's messages are already loaded.
+  if not opts.force and known ~= nil and state.loaded_channel_id == channel_id then
+    M.render_messages()
+    return
+  end
+
   local conversations = require('nvim-slack.api.conversations')
 
   conversations.history(channel_id, function(messages, error)
@@ -430,6 +444,7 @@ function M.refresh_messages(opts)
 
     state.fresh_history[channel_id] = newest_ts(messages)
     state.messages = messages
+    state.loaded_channel_id = channel_id
     M.render_messages()
   end)
 end
@@ -449,6 +464,12 @@ function M.refresh_thread(opts)
     return
   end
 
+  if not opts.force and known ~= nil and state.loaded_thread_key == key then
+    state.view_mode = 'thread'
+    M.render_thread()
+    return
+  end
+
   local conversations = require('nvim-slack.api.conversations')
   conversations.replies(state.current_channel.id, thread_ts, function(messages, error)
     if not messages then
@@ -458,6 +479,7 @@ function M.refresh_thread(opts)
 
     state.fresh_thread[key] = newest_ts(messages)
     state.thread_messages = messages
+    state.loaded_thread_key = key
     state.view_mode = 'thread'
     M.render_thread()
   end)
@@ -768,6 +790,11 @@ function M.close()
   state.channels_win = nil
   state.messages_win = nil
   state.input_win = nil
+  -- The message buffer is gone. A later open must paint again instead of
+  -- treating the old buffer id as still on screen.
+  state.buffer_view = nil
+  state.buffer_channel_id = nil
+  state.buffer_thread_key = nil
 end
 
 -- Get current state (for debugging)
