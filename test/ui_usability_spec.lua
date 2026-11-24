@@ -68,6 +68,25 @@ plugin.open()
 
 local ui = require('nvim-slack.ui.buffer')
 local state = ui.get_state()
+if not state.input_win or not vim.api.nvim_win_is_valid(state.input_win) then
+  fail('input window missing after open')
+end
+local input_height = vim.api.nvim_win_get_height(state.input_win)
+line('input_height=' .. input_height)
+if input_height ~= 1 then
+  fail('composer opened at height ' .. input_height)
+end
+if not vim.api.nvim_get_option_value('winfixheight', { win = state.input_win }) then
+  fail('composer is not height-locked')
+end
+vim.api.nvim_win_set_height(state.input_win, 12)
+vim.api.nvim_exec_autocmds('VimResized', { modeline = false })
+input_height = vim.api.nvim_win_get_height(state.input_win)
+line('input_height_after_resize=' .. input_height)
+if input_height ~= 1 then
+  fail('composer grew to ' .. input_height .. ' when the window changed')
+end
+line('composer_stays_one_line=true')
 
 local users = require('nvim-slack.api.users')
 users.clear_cache()

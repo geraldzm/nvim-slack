@@ -109,10 +109,12 @@ function M.open()
   -- Set buffer name
   claim_buffer_name(state.buf, '[Slack]')
 
-  -- Calculate dimensions
+  -- Calculate dimensions. equalalways would grow the one-line composer to
+  -- half the tab, and it would grow again whenever the terminal is resized.
   local width = vim.o.columns
   local channel_width = math.min(30, math.floor(width * 0.25))
-  local input_height = 3
+  local saved_equalalways = vim.o.equalalways
+  vim.o.equalalways = false
 
   -- Create channel list window (left)
   vim.cmd('topleft ' .. channel_width .. 'vnew')
@@ -126,11 +128,13 @@ function M.open()
   state.messages_buf = vim.api.nvim_get_current_buf()
   M.setup_message_buffer()
 
-  -- Create input window (right bottom)
-  vim.cmd('rightbelow ' .. input_height .. 'new')
+  -- Create input window (right bottom). One row for the placeholder.
+  vim.cmd('rightbelow 1new')
   state.input_win = vim.api.nvim_get_current_win()
   state.input_buf = vim.api.nvim_get_current_buf()
   M.setup_input_buffer()
+  M.keep_layout()
+  vim.o.equalalways = saved_equalalways
 
   -- Go back to channels window
   vim.api.nvim_set_current_win(state.channels_win)
@@ -258,7 +262,8 @@ function M.setup_input_buffer()
     vim.api.nvim_set_option_value('number', false, { win = state.input_win })
     vim.api.nvim_set_option_value('relativenumber', false, { win = state.input_win })
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.input_win })
-    vim.api.nvim_set_option_value('wrap', true, { win = state.input_win })
+    vim.api.nvim_set_option_value('wrap', false, { win = state.input_win })
+    vim.api.nvim_set_option_value('winfixheight', true, { win = state.input_win })
   end
 
   -- Initial prompt
@@ -368,6 +373,16 @@ local function im_row_label(channel, users)
     return fit_keep_tail('@' .. channel.user, 40)
   end
   return '@...'
+end
+
+-- The composer stays one line. equalalways and a terminal resize must not
+-- give the placeholder the same height as the chat.
+function M.keep_layout()
+  local win = state.input_win
+  if win and vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_set_option_value('winfixheight', true, { win = win })
+    vim.api.nvim_win_set_height(win, 1)
+  end
 end
 
 local function row_label(channel, users)
@@ -711,7 +726,7 @@ function M.setup_autocmds()
   vim.api.nvim_create_autocmd('VimResized', {
     group = group,
     callback = function()
-      -- Recalculate layout
+      M.keep_layout()
     end,
   })
 
