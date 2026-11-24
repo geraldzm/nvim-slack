@@ -73,7 +73,7 @@ if not state.input_win or not vim.api.nvim_win_is_valid(state.input_win) then
 end
 local input_height = vim.api.nvim_win_get_height(state.input_win)
 line('input_height=' .. input_height)
-if input_height ~= 1 then
+if input_height ~= ui.input_height then
   fail('composer opened at height ' .. input_height)
 end
 if not vim.api.nvim_get_option_value('winfixheight', { win = state.input_win }) then
@@ -83,10 +83,10 @@ vim.api.nvim_win_set_height(state.input_win, 12)
 vim.api.nvim_exec_autocmds('VimResized', { modeline = false })
 input_height = vim.api.nvim_win_get_height(state.input_win)
 line('input_height_after_resize=' .. input_height)
-if input_height ~= 1 then
+if input_height ~= ui.input_height then
   fail('composer grew to ' .. input_height .. ' when the window changed')
 end
-line('composer_stays_one_line=true')
+line('composer_stays_fixed=true')
 
 if not vim.api.nvim_get_option_value('relativenumber', { win = state.messages_win }) then
   fail('chat pane has no relative numbers')

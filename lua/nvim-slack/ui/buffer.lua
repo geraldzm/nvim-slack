@@ -119,8 +119,8 @@ function M.open()
   -- Set buffer name
   claim_buffer_name(state.buf, '[Slack]')
 
-  -- equalalways would grow the one-line composer and the channel column to
-  -- half the tab, and it would grow them again whenever a window closes.
+  -- equalalways would grow the composer and the channel column to half the
+  -- tab, and it would grow them again whenever a window closes.
   local channel_width = channel_column_width()
   local saved_equalalways = vim.o.equalalways
   vim.o.equalalways = false
@@ -137,8 +137,8 @@ function M.open()
   state.messages_buf = vim.api.nvim_get_current_buf()
   M.setup_message_buffer()
 
-  -- Create input window (right bottom). One row for the placeholder.
-  vim.cmd('rightbelow 1new')
+  -- Create input window (right bottom). A few rows, not one, and not half the tab.
+  vim.cmd('rightbelow ' .. M.input_height .. 'new')
   state.input_win = vim.api.nvim_get_current_win()
   state.input_buf = vim.api.nvim_get_current_buf()
   M.setup_input_buffer()
@@ -447,13 +447,16 @@ local function im_row_label(channel, users)
   return '@...'
 end
 
--- The composer stays one line, and the channel list stays a sidebar.
+-- Tall enough for a short draft. winfixheight keeps a resize from stretching it.
+M.input_height = 3
+
+-- The composer stays a few lines, and the channel list stays a sidebar.
 -- equalalways and a terminal resize must not give either one half the tab.
 function M.keep_layout()
   local win = state.input_win
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_set_option_value('winfixheight', true, { win = win })
-    vim.api.nvim_win_set_height(win, 1)
+    vim.api.nvim_win_set_height(win, M.input_height)
   end
   local channels = state.channels_win
   if channels and vim.api.nvim_win_is_valid(channels) then
