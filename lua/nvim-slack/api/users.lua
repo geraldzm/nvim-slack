@@ -157,6 +157,37 @@ function M.get_display_name(user_id)
 end
 
 -- What Slack shows inside an @mention: display name, then handle, then real name.
+-- Sidebar group title. Display name, then real name, then handle.
+-- Not "Full (handle)": Slack's own group label has no handle suffix.
+function M.person_name(user_id)
+  local user = user_cache[user_id]
+  if not user then
+    return nil
+  end
+  local profile = profile_of(user)
+  local label = nonempty(profile.display_name)
+      or nonempty(user.display_name)
+      or nonempty(user.real_name)
+      or nonempty(profile.real_name)
+      or nonempty(user.name)
+  if not label then
+    return nil
+  end
+  return clean_username(label)
+end
+
+function M.find_id_by_handle(handle)
+  if type(handle) ~= 'string' or handle == '' then
+    return nil
+  end
+  local want = handle:lower()
+  for id, user in pairs(user_cache) do
+    if type(user.name) == 'string' and user.name:lower() == want then
+      return id
+    end
+  end
+end
+
 function M.mention_label(user_id)
   local user = user_cache[user_id]
   if not user then

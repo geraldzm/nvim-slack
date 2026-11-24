@@ -155,7 +155,6 @@ The direction is relative to the window you are in. From the chat, left moves to
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
-| `/` | Fuzzy-find a channel. Arrows move the cursor, `<Enter>` opens that chat, `<Esc>` closes |
 | `<Enter>` or `l` | Open the channel on the cursor line |
 | `r` | Refresh channel list |
 | `q` | Close Slack |

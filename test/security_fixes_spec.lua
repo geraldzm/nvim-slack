@@ -407,13 +407,13 @@ local function row_with(fragment)
   return nil
 end
 
-local row_one = row_with('G_ONE')
-local row_two = row_with('G_TWO')
+local row_one = row_with('dave')
+local row_two = row_with('erin')
 if not row_one or not row_two or row_one == row_two then
   fail('group-DM sidebar rows are missing or identical')
 end
-if not row_one:find('dave', 1, true) or not row_two:find('erin', 1, true) then
-  fail('group-DM rows dropped the distinguishing name tail')
+if row_one:find('mpdm', 1, true) or row_two:find('mpdm', 1, true) then
+  fail('group-DM rows still show the slug')
 end
 line('mpim_rows_differ=true')
 
@@ -440,11 +440,11 @@ line('MPIM_HEADER_TWO ' .. header_two)
 if header_one == header_two then
   fail('group-DM open headers are identical')
 end
-if not header_one:find('dave', 1, true) or not header_one:find('G_ONE', 1, true) then
-  fail('group-DM header lost dave or G_ONE: ' .. header_one)
+if not header_one:find('dave', 1, true) or header_one:find('mpdm', 1, true) then
+  fail('group-DM header lost dave or kept the slug: ' .. header_one)
 end
-if not header_two:find('erin', 1, true) or not header_two:find('G_TWO', 1, true) then
-  fail('group-DM header lost erin or G_TWO: ' .. header_two)
+if not header_two:find('erin', 1, true) or header_two:find('mpdm', 1, true) then
+  fail('group-DM header lost erin or kept the slug: ' .. header_two)
 end
 line('mpim_headers_differ=true')
 

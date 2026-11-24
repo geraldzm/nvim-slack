@@ -71,13 +71,6 @@ local state = {
   buffer_channel_id = nil,
   buffer_thread_key = nil,
 
-  -- nil means the sidebar is not filtering. An empty string shows every channel.
-  filter_query = nil,
-  filter_cursor = 1,
-  filter_matches = nil,
-  filter_win = nil,
-  filter_buf = nil,
-
   -- Stay on the newest line until the reader moves up.
   follow_bottom = true,
   rendering = false,
@@ -91,7 +84,7 @@ local function newest_ts(messages)
 end
 
 -- Sidebar stays a column. equalalways would stretch it to half the tab
--- when the layout is created or when the finder float closes.
+-- when the layout is created or a window closes.
 local function channel_column_width()
   return math.max(1, math.min(30, math.floor(vim.o.columns * 0.25)))
 end
@@ -197,15 +190,14 @@ function M.setup_channel_buffer()
     vim.api.nvim_set_option_value('signcolumn', 'no', { win = state.channels_win })
     vim.api.nvim_set_option_value('wrap', false, { win = state.channels_win })
     vim.api.nvim_set_option_value('winfixwidth', true, { win = state.channels_win })
-    -- The cursor line is the selection, including while the finder has focus.
+    -- The cursor line is the selection.
     vim.api.nvim_set_option_value('cursorline', true, { win = state.channels_win })
   end
 
-  -- Keymaps
+  -- Keymaps. / stays Neovim search.
   local opts = { buffer = buf, silent = true }
   vim.keymap.set('n', '<CR>', function() M.open_channel_at_cursor() end, opts)
   vim.keymap.set('n', 'l', function() M.open_channel_at_cursor() end, opts)
-  vim.keymap.set('n', '/', function() M.open_channel_finder() end, opts)
   vim.keymap.set('n', 'r', function() M.refresh_channels() end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
 end
@@ -387,27 +379,42 @@ function M.resolve_missing_dm_users()
   end
 end
 
--- Sidebar label for a group DM. A shared name prefix must not be the only
--- visible text: keep the tail of the normalized name and the channel id.
-local function mpim_row_label(channel)
-  local full = '@' .. (channel.name_normalized or channel.name or 'group')
-  local shown = full
-  if #shown > 25 then
-    shown = '...' .. shown:sub(-19)
+-- mpdm-mina--ada--omar-1 -> mina, ada, omar.
+-- The trailing -N is Slack's collision suffix, not part of the last handle.
+local function mpim_handles(channel)
+  local slug = channel.name_normalized or channel.name or ''
+  slug = slug:gsub('^mpdm%-', '')
+  slug = slug:gsub('%-%d+$', '')
+  local handles = {}
+  if slug == '' then
+    return handles
   end
-  if channel.id and channel.id ~= '' then
-    shown = shown .. ' ' .. channel.id
+  for handle in (slug .. '--'):gmatch('(.-)%-%-') do
+    if handle ~= '' then
+      table.insert(handles, handle)
+    end
   end
-  return shown
+  return handles
 end
 
--- Open-view title for a group DM. This is the full label, not a constant.
-local function mpim_header(channel)
-  local full = '@' .. (channel.name_normalized or channel.name or 'group')
-  if channel.id and channel.id ~= '' then
-    return full .. ' ' .. channel.id
+-- Slack's group title is the other people, by display name, not the mpdm slug.
+local function mpim_title(channel, users)
+  local info = require('nvim-slack.api').get_user_info()
+  local self_handle = type(info.user) == 'string' and info.user:lower() or nil
+  local self_id = info.user_id
+  local names = {}
+  for _, handle in ipairs(mpim_handles(channel)) do
+    local id = users.find_id_by_handle(handle)
+    local is_self = (self_handle and handle:lower() == self_handle) or (self_id and id == self_id)
+    if not is_self then
+      local label = id and users.person_name(id) or nil
+      table.insert(names, label or handle)
+    end
   end
-  return full
+  if #names == 0 then
+    return nil
+  end
+  return table.concat(names, ', ')
 end
 
 -- Direct-message title. Includes the unique handle from get_display_name.
@@ -452,11 +459,6 @@ function M.keep_layout()
     vim.api.nvim_set_option_value('winfixwidth', true, { win = channels })
     vim.api.nvim_win_set_width(channels, channel_column_width())
   end
-  local filter = state.filter_win
-  if filter and channels and vim.api.nvim_win_is_valid(filter) and vim.api.nvim_win_is_valid(channels) then
-    local width = math.max(1, vim.api.nvim_win_get_width(channels))
-    vim.api.nvim_win_set_width(filter, width)
-  end
 end
 
 local function row_label(channel, users)
@@ -464,7 +466,7 @@ local function row_label(channel, users)
     return im_row_label(channel, users)
   end
   if channel.is_mpim then
-    return mpim_row_label(channel)
+    return mpim_title(channel, users) or channel.name or 'group'
   end
   local name = '#' .. (channel.name or channel.id or 'channel')
   if #name > 25 then
@@ -485,7 +487,7 @@ local function channel_title(channel)
     return '...'
   end
   if channel.is_mpim then
-    return mpim_header(channel)
+    return mpim_title(channel, users) or channel.name or 'group'
   end
   return '#' .. (channel.name or channel.id or 'channel')
 end
@@ -570,203 +572,6 @@ function M.update_location_bar()
   pcall(vim.api.nvim_set_option_value, 'winbar', bar, { win = win })
 end
 
-local function lower_ascii(text)
-  return (tostring(text):gsub('%a', string.lower))
-end
-
--- Subsequence score. nil means the needle does not fit in the haystack.
-local function fuzzy_score(needle, haystack)
-  if needle == '' then
-    return 1
-  end
-  local n = lower_ascii(needle)
-  local h = lower_ascii(haystack)
-  local score = 0
-  local from = 1
-  local prev = 0
-  for i = 1, #n do
-    local found = h:find(n:sub(i, i), from, true)
-    if not found then
-      return nil
-    end
-    score = score + 10
-    if found == prev + 1 then
-      score = score + 8
-    end
-    if found == 1 or h:sub(found - 1, found - 1):match('[%s%p]') then
-      score = score + 6
-    end
-    prev = found
-    from = found + 1
-  end
-  return score - #h
-end
-
-local function fuzzy_query_score(query, haystack)
-  if query == nil or query == '' then
-    return 1
-  end
-  local total = 0
-  local saw = false
-  for token in tostring(query):gmatch('%S+') do
-    local score = fuzzy_score(token, haystack)
-    if not score then
-      return nil
-    end
-    total = total + score
-    saw = true
-  end
-  if not saw then
-    return 1
-  end
-  return total
-end
-
-local function channel_search_text(channel, label)
-  local parts = { label or '', channel.name or '', channel.name_normalized or '', channel.id or '', channel.user or '' }
-  if channel.is_im and channel.user then
-    local users = require('nvim-slack.api.users')
-    if users.is_cached(channel.user) then
-      table.insert(parts, users.get_display_name(channel.user))
-    end
-  end
-  return table.concat(parts, ' ')
-end
-
-local function ranked_channels(users)
-  local ranked = {}
-  for i, channel in ipairs(state.channels) do
-    local label = row_label(channel, users)
-    local score = fuzzy_query_score(state.filter_query, channel_search_text(channel, label))
-    if score then
-      table.insert(ranked, { index = i, channel = channel, label = label, score = score })
-    end
-  end
-  table.sort(ranked, function(a, b)
-    if a.score ~= b.score then
-      return a.score > b.score
-    end
-    return a.index < b.index
-  end)
-  return ranked
-end
-
-function M.open_channel_finder()
-  if not state.channels_win or not vim.api.nvim_win_is_valid(state.channels_win) then
-    return
-  end
-  if state.filter_win and vim.api.nvim_win_is_valid(state.filter_win) then
-    vim.api.nvim_set_current_win(state.filter_win)
-    vim.cmd('startinsert')
-    return
-  end
-
-  local buf = vim.api.nvim_create_buf(false, true)
-  state.filter_buf = buf
-  vim.api.nvim_set_option_value('buftype', 'nofile', { buf = buf })
-  vim.api.nvim_set_option_value('bufhidden', 'wipe', { buf = buf })
-  vim.api.nvim_set_option_value('swapfile', false, { buf = buf })
-  local width = math.max(1, vim.api.nvim_win_get_width(state.channels_win))
-  state.filter_win = vim.api.nvim_open_win(buf, true, {
-    relative = 'win',
-    win = state.channels_win,
-    width = width,
-    height = 1,
-    row = 0,
-    col = 0,
-    focusable = true,
-    style = 'minimal',
-    border = 'none',
-  })
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '' })
-  local ns = vim.api.nvim_create_namespace('slack_filter')
-  local function paint_prompt()
-    if not vim.api.nvim_buf_is_valid(buf) then
-      return
-    end
-    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    local text = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ''
-    if text == '' then
-      vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
-        virt_text = { { 'filter channels', 'Comment' } },
-        virt_text_pos = 'overlay',
-      })
-    end
-  end
-  paint_prompt()
-  state.filter_query = ''
-  state.filter_cursor = 1
-  M.render_channels()
-
-  local opts = { buffer = buf, silent = true }
-  vim.keymap.set({ 'i', 'n' }, '<CR>', function() M.accept_channel_filter() end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<Esc>', function() M.close_channel_filter() end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<C-c>', function() M.close_channel_filter() end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<Down>', function() M.move_filter(vim.v.count1) end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<C-n>', function() M.move_filter(vim.v.count1) end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<Up>', function() M.move_filter(-vim.v.count1) end, opts)
-  vim.keymap.set({ 'i', 'n' }, '<C-p>', function() M.move_filter(-vim.v.count1) end, opts)
-
-  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
-    buffer = buf,
-    callback = function()
-      if not state.filter_buf or not vim.api.nvim_buf_is_valid(state.filter_buf) then
-        return
-      end
-      local line = vim.api.nvim_buf_get_lines(state.filter_buf, 0, 1, false)[1] or ''
-      state.filter_query = line
-      state.filter_cursor = 1
-      paint_prompt()
-      M.render_channels()
-    end,
-  })
-  vim.cmd('startinsert')
-end
-
-function M.close_channel_filter()
-  state.filter_query = nil
-  state.filter_matches = nil
-  state.filter_cursor = 1
-  local win = state.filter_win
-  state.filter_win = nil
-  state.filter_buf = nil
-  if win and vim.api.nvim_win_is_valid(win) then
-    vim.api.nvim_win_close(win, true)
-  end
-  if state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
-    vim.api.nvim_set_current_win(state.channels_win)
-  end
-  -- Closing the finder float makes equalalways resize the sidebar.
-  M.keep_layout()
-  M.render_channels()
-end
-
-function M.move_filter(delta)
-  local matches = state.filter_matches or {}
-  if #matches == 0 then
-    return
-  end
-  state.filter_cursor = math.max(1, math.min(#matches, (state.filter_cursor or 1) + delta))
-  M.render_channels()
-  if state.filter_win and state.filter_buf and vim.api.nvim_win_is_valid(state.filter_win) then
-    local line = vim.api.nvim_buf_get_lines(state.filter_buf, 0, 1, false)[1] or ''
-    vim.api.nvim_win_set_cursor(state.filter_win, { 1, #line })
-  end
-end
-
-function M.accept_channel_filter()
-  local matches = state.filter_matches or {}
-  local picked = matches[state.filter_cursor or 1]
-  if not picked then
-    return
-  end
-  state.channel_cursor = picked.index
-  M.close_channel_filter()
-  M.open_channel()
-  if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
-    vim.api.nvim_set_current_win(state.messages_win)
-  end
-end
 
 local function mark(marks, row, start_col, end_col, group)
   table.insert(marks, { row, start_col, end_col, group })
@@ -912,10 +717,6 @@ local function channel_under_cursor()
 end
 
 function M.open_channel_at_cursor()
-  if state.filter_query ~= nil then
-    M.accept_channel_filter()
-    return
-  end
   local _, index = channel_under_cursor()
   if not index then
     return
@@ -937,45 +738,17 @@ function M.render_channels()
   channel_lines = {}
   local users = require('nvim-slack.api.users')
 
-  table.insert(lines, state.filter_query ~= nil and ' FIND' or ' CHANNELS  /')
+  table.insert(lines, ' CHANNELS')
   mark(marks, #lines, 0, #lines[#lines], 'SlackTitle')
   table.insert(lines, ' ' .. string.rep('─', 28))
   mark(marks, #lines, 0, #lines[#lines], 'SlackRule')
 
-  local entries
-  if state.filter_query ~= nil then
-    entries = ranked_channels(users)
-    state.filter_matches = entries
-    if #entries == 0 then
-      state.filter_cursor = 1
-    else
-      state.filter_cursor = math.max(1, math.min(state.filter_cursor or 1, #entries))
-    end
-  else
-    state.filter_matches = nil
-    entries = {}
-    for i, channel in ipairs(state.channels) do
-      table.insert(entries, { index = i, channel = channel, label = row_label(channel, users) })
-    end
-  end
-
-  if state.filter_query ~= nil and #entries == 0 then
-    table.insert(lines, '  no match')
-    mark(marks, #lines, 0, #lines[#lines], 'SlackTime')
-  end
-
-  local filter_line = nil
-  for pos, entry in ipairs(entries) do
-    local channel = entry.channel
-    local name = entry.label
+  for i, channel in ipairs(state.channels) do
+    local name = row_label(channel, users)
     local prefix = channel.has_unreads and '● ' or '  '
     local line = prefix .. name
-
     table.insert(lines, line)
-    channel_lines[#lines] = entry.index
-    if state.filter_query ~= nil and pos == state.filter_cursor then
-      filter_line = #lines
-    end
+    channel_lines[#lines] = i
     local group = (channel.is_im or channel.is_mpim) and 'SlackDm' or 'SlackChannel'
     if channel.has_unreads then
       group = 'SlackUnread'
@@ -987,11 +760,6 @@ function M.render_channels()
   apply_marks(state.channels_buf, 'slack_channels', marks)
 
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.channels_buf })
-
-  -- While the query box has focus, the channel cursor rests on the match Enter will open.
-  if filter_line and state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
-    pcall(vim.api.nvim_win_set_cursor, state.channels_win, { filter_line, 0 })
-  end
 end
 
 -- Open selected channel
@@ -1396,14 +1164,6 @@ function M.close()
   M.stop_polling()
 
   require('nvim-slack.ui.reactions').close({ shutdown = true })
-
-  if state.filter_win and vim.api.nvim_win_is_valid(state.filter_win) then
-    vim.api.nvim_win_close(state.filter_win, true)
-  end
-  state.filter_win = nil
-  state.filter_buf = nil
-  state.filter_query = nil
-  state.filter_matches = nil
 
   for _, win in ipairs({ state.channels_win, state.messages_win, state.input_win }) do
     if win and vim.api.nvim_win_is_valid(win) then

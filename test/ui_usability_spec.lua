@@ -1,4 +1,4 @@
--- Channel names, composer height, fuzzy finder, location bar, and j/k motion.
+-- Channel names, composer height, location bar, and j/k motion.
 -- A curl stub stands in for Slack. The real token file is not read.
 --
 -- Run:
@@ -47,7 +47,7 @@ text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
 open(os.path.join(call_dir, "call-%d.txt" % n), "w").write("ARGV\n" + text_argv + "\nSTDIN\n" + stdin.decode("utf-8", "replace") + "\n")
 body = '{"ok":true,"user_id":"U_SELF","user":"self","team_id":"T1","team":"Team"}'
 if "users.list" in text_argv:
-    body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}}]}'
+    body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -234,7 +234,6 @@ state.channels = {
   { id = 'D_ZED', is_im = true, user = 'U_ZED', has_unreads = false },
 }
 state.channel_cursor = 1
-state.filter_query = nil
 ui.render_channels()
 local function channel_text()
   return table.concat(vim.api.nvim_buf_get_lines(state.channels_buf, 0, -1, false), '\n')
@@ -261,6 +260,32 @@ if not named then
   fail('sidebar did not replace the pending name after users.list')
 end
 line('names_without_moving=true')
+
+state.channels = {
+  {
+    id = 'C_GROUP',
+    name = 'mpdm-mina--self--omar-1',
+    name_normalized = 'mpdm-mina--self--omar-1',
+    is_mpim = true,
+  },
+}
+ui.render_channels()
+local group_row = channel_text()
+if not group_row:find('Mina Cole, Omar Hale (Northwind)', 1, true) then
+  fail('group DM did not use display names: ' .. group_row)
+end
+if group_row:find('mpdm', 1, true) or group_row:find('C_GROUP', 1, true) or group_row:find('self', 1, true) or group_row:find('Self', 1, true) then
+  fail('group DM still shows the slug or you: ' .. group_row)
+end
+state.current_channel = state.channels[1]
+state.view_mode = 'channel'
+state.thread_parent = nil
+ui.update_location_bar()
+local group_bar = vim.api.nvim_get_option_value('winbar', { win = state.messages_win })
+if not group_bar:find('Mina Cole, Omar Hale (Northwind)', 1, true) then
+  fail('group DM title did not use display names: ' .. group_bar)
+end
+line('group_dm_names=true')
 
 local mentions = require('nvim-slack.ui.mentions')
 local zed_item = nil
@@ -506,7 +531,6 @@ state.channels = {
   { id = 'C_ALPHA', name = 'alpha' },
   { id = 'C_BETA', name = 'beta' },
 }
-state.filter_query = nil
 state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
 ui.render_channels()
 local channel_rows = vim.api.nvim_buf_get_lines(state.channels_buf, 0, -1, false)
@@ -529,64 +553,16 @@ if not state.current_channel or state.current_channel.id ~= 'C_BETA' then
 end
 line('channel_cursor_is_nvim=true')
 
-state.channels = {
-  { id = 'C_ALPHA', name = 'alpha' },
-  { id = 'C_BETA', name = 'beta' },
-  { id = 'C_ALPHABET', name = 'alphabet' },
-}
-state.current_channel = nil
-ui.open_channel_finder()
-if not state.filter_win or not vim.api.nvim_win_is_valid(state.filter_win) then
-  fail('finder window did not open on the channel list')
+vim.api.nvim_set_current_win(state.channels_win)
+local slash = vim.fn.maparg('/', 'n', false, true)
+if slash.buffer == 1 then
+  fail('channel list still captures /')
 end
-if vim.api.nvim_win_get_height(state.filter_win) ~= 1 then
-  fail('finder window is ' .. vim.api.nvim_win_get_height(state.filter_win) .. ' lines')
+local channel_header = vim.api.nvim_buf_get_lines(state.channels_buf, 0, 1, false)[1] or ''
+if channel_header:find('FIND', 1, true) or channel_header:find('/', 1, true) then
+  fail('channel list still advertises a finder: ' .. channel_header)
 end
-vim.api.nvim_buf_set_lines(state.filter_buf, 0, -1, false, { 'bet' })
-vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.filter_buf })
-local found = channel_text()
-line('FILTER')
-line(found)
-if found:find('▸', 1, true) then
-  fail('finder still draws a pointer: ' .. found)
-end
-local first = nil
-for _, row in ipairs(vim.split(found, '\n', { plain = true })) do
-  if row:find('#', 1, true) then
-    first = row
-    break
-  end
-end
-if not first or not first:find('#beta', 1, true) then
-  fail('filter did not rank beta first: ' .. found)
-end
-for _, row in ipairs(vim.split(found, '\n', { plain = true })) do
-  local name = row:match('#(%S+)')
-  if name == 'alpha' then
-    fail('filter kept alpha for query bet: ' .. found)
-  end
-end
-local filter_cursor_line = vim.api.nvim_win_get_cursor(state.channels_win)[1]
-local filter_cursor_text = vim.api.nvim_buf_get_lines(state.channels_buf, filter_cursor_line - 1, filter_cursor_line, false)[1] or ''
-if not filter_cursor_text:find('#beta', 1, true) then
-  fail('finder left the cursor off beta: ' .. filter_cursor_text)
-end
-ui.accept_channel_filter()
-if channel_width() ~= 30 then
-  fail('channel column grew to ' .. channel_width() .. ' after the finder closed')
-end
-if not vim.api.nvim_get_option_value('winfixwidth', { win = state.channels_win }) then
-  fail('channel column is not width-locked')
-end
-line('channel_width_after_finder=' .. channel_width())
-if not state.current_channel or state.current_channel.id ~= 'C_BETA' then
-  fail('enter did not open the filtered channel')
-end
-local shown = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
-if not shown:find('hello', 1, true) then
-  fail('opening the filtered channel did not show its chat')
-end
-line('finder_opens_chat=true')
+line('channel_search_is_native=true')
 
 state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
 state.view_mode = 'thread'
