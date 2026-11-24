@@ -653,7 +653,10 @@ end
 -- One message: colored time, name, body, mentions, reactions, and replies.
 local function append_message(lines, marks, msg, users, opts)
   opts = opts or {}
-  local timestamp = os.date('%H:%M', tonumber(msg.ts) or os.time())
+  local seconds = tonumber(msg.ts) or os.time()
+  local ui = require('nvim-slack.config').get().ui or {}
+  -- Slack timestamps carry a fraction of a second. The stamp is whole minutes.
+  local timestamp = os.date(ui.date_format or '%d/%m/%y %H:%M', math.floor(seconds))
   local username = users.get_display_name(msg.user)
   local prefix = '  '
   if opts.original then

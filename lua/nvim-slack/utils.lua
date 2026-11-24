@@ -83,7 +83,7 @@ end
 
 -- Format timestamp
 function M.format_timestamp(timestamp, format)
-  format = format or '%H:%M'
+  format = format or '%d/%m/%y %H:%M'
   return os.date(format, tonumber(timestamp))
 end
 

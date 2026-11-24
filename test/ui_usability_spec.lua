@@ -919,6 +919,22 @@ if not saw_update(new_calls(seen_edit), thread_encoded) then
 end
 line('message_edit=true')
 
+local stamp = '1700000000.000100'
+local shown = os.date('%d/%m/%y %H:%M', math.floor(tonumber(stamp)))
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.follow_bottom = false
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.messages = {
+  { type = 'message', user = 'U_ZED', text = 'dated', ts = stamp },
+}
+ui.render_messages({ ignore_edits = true })
+local dated = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+if not dated:find('[' .. shown .. ']', 1, true) then
+  fail('message time is not dd/mm/yy hh:mm: ' .. dated)
+end
+line('message_date=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then

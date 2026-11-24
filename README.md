@@ -128,7 +128,7 @@ require('nvim-slack').setup({
     position = 'center',
     channel_width = 20,
     show_timestamps = true,
-    date_format = '%H:%M',
+    date_format = '%d/%m/%y %H:%M',
     highlight_mentions = true,
   },
 })
