@@ -64,6 +64,12 @@ local state = {
   -- false means the view was loaded and had no messages.
   fresh_history = {},
   fresh_thread = {},
+
+  -- What the message buffer is actually showing. A refetch is skipped only
+  -- when this matches the channel or thread being refreshed.
+  buffer_view = nil,
+  buffer_channel_id = nil,
+  buffer_thread_key = nil,
 }
 
 local function newest_ts(messages)
@@ -393,6 +399,7 @@ function M.open_channel()
 
   local channel = state.channels[state.channel_cursor]
   state.current_channel = channel
+  state.view_mode = 'channel'
 
   M.refresh_messages()
 end
@@ -408,7 +415,8 @@ function M.refresh_messages(opts)
 
   local channel_id = state.current_channel.id
   local known = state.fresh_history[channel_id]
-  if not opts.force and known ~= nil then
+  local already_shown = state.buffer_view == 'channel' and state.buffer_channel_id == channel_id
+  if not opts.force and already_shown and known ~= nil then
     return
   end
 
@@ -436,7 +444,8 @@ function M.refresh_thread(opts)
   local thread_ts = state.thread_parent.thread_ts or state.thread_parent.ts
   local key = state.current_channel.id .. '\0' .. tostring(thread_ts)
   local known = state.fresh_thread[key]
-  if not opts.force and known ~= nil then
+  local already_shown = state.buffer_view == 'thread' and state.buffer_thread_key == key
+  if not opts.force and already_shown and known ~= nil then
     return
   end
 
@@ -557,6 +566,10 @@ function M.render_messages()
   if state.message_cursor == 1 then
     M.scroll_messages_bottom()
   end
+
+  state.buffer_view = 'channel'
+  state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
+  state.buffer_thread_key = nil
 end
 
 -- Navigation functions
@@ -655,7 +668,17 @@ function M.setup_autocmds()
       vim.api.nvim_create_autocmd('BufDelete', {
         group = group,
         buffer = buf,
-        callback = function()
+        callback = function(ev)
+          -- Reopening :Slack deletes the previous named buffers after the new
+          -- windows are already stored. Only tear down if this buffer is still
+          -- the live layout.
+          local deleted = ev.buf
+          if deleted ~= state.buf
+              and deleted ~= state.channels_buf
+              and deleted ~= state.messages_buf
+              and deleted ~= state.input_buf then
+            return
+          end
           M.stop_polling()
           M.close()
         end,
@@ -949,6 +972,12 @@ function M.render_thread()
 
   -- Scroll to bottom
   M.scroll_messages_bottom()
+
+  local parent = state.thread_parent
+  local thread_ts = parent and (parent.thread_ts or parent.ts) or nil
+  state.buffer_view = 'thread'
+  state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
+  state.buffer_thread_key = thread_ts and (state.buffer_channel_id .. '\0' .. tostring(thread_ts)) or nil
 end
 
 -- Go back from thread view

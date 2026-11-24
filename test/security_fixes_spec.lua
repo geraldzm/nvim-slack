@@ -58,7 +58,16 @@ if "users.list" in joined:
       {"id":"U_MALLORY","name":"mallory","real_name":"Alice Smith","profile":{"display_name":"Mallory Display"}}
     ]}"""
 elif "conversations.history" in joined:
-    body = '{"ok":true,"has_more":true,"messages":[{"type":"message","user":"U_MALLORY","text":"newer","ts":"200.000200"},{"type":"message","user":"U_ALICE","text":"older","ts":"100.000100"}]}'
+    older, newer = "older", "newer"
+    if "channel=C_ALPHA" in joined:
+        older, newer = "alpha-older", "alpha-newer"
+    elif "channel=C_BETA" in joined:
+        older, newer = "beta-older", "beta-newer"
+    body = (
+        '{"ok":true,"has_more":true,"messages":['
+        '{"type":"message","user":"U_MALLORY","text":"%s","ts":"200.000200"},'
+        '{"type":"message","user":"U_ALICE","text":"%s","ts":"100.000100"}]}'
+    ) % (newer, older)
 elif "conversations.replies" in joined:
     body = '{"ok":true,"has_more":true,"messages":[{"type":"message","user":"U_ALICE","text":"older","ts":"100.000100"},{"type":"message","user":"U_MALLORY","text":"newer","ts":"200.000200"}]}'
 sys.stdout.write(body + "\n200")
@@ -565,6 +574,54 @@ if vim.api.nvim_buf_get_changedtick(state.messages_buf) ~= thread_tick then
 end
 line('thread_refresh_skips_unchanged=true')
 
+local channel_a = { id = 'C_ALPHA', name = 'alpha', has_unreads = false }
+local channel_b = { id = 'C_BETA', name = 'beta', has_unreads = false }
+state.channels = { channel_a, channel_b }
+state.view_mode = 'channel'
+state.channel_cursor = 1
+ui.open_channel()
+local function message_text()
+  return table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+end
+local shown_a = message_text()
+if not shown_a:find('alpha-older', 1, true) or shown_a:find('beta-older', 1, true) then
+  fail('open_channel did not show channel A: ' .. shown_a)
+end
+state.channel_cursor = 2
+ui.open_channel()
+local shown_b = message_text()
+if not shown_b:find('beta-older', 1, true) or shown_b:find('alpha-older', 1, true) then
+  fail('open_channel did not show channel B: ' .. shown_b)
+end
+if state.messages[1].text ~= 'beta-older' then
+  fail('state.messages stayed on channel A')
+end
+state.channel_cursor = 1
+ui.open_channel()
+local shown_back = message_text()
+if state.current_channel.id ~= 'C_ALPHA' then
+  fail('current channel is not A after switching back')
+end
+if not shown_back:find('alpha-older', 1, true) or shown_back:find('beta-older', 1, true) then
+  fail('switching back to A left B on screen: ' .. shown_back)
+end
+if state.messages[1].text ~= 'alpha-older' then
+  fail('state.messages stayed on channel B after switching back')
+end
+local history_on_a = count_method('conversations.history')
+local back_tick = vim.api.nvim_buf_get_changedtick(state.messages_buf)
+ui.refresh_messages()
+if count_method('conversations.history') ~= history_on_a then
+  fail('same-channel refresh after a switch issued conversations.history')
+end
+if vim.api.nvim_buf_get_changedtick(state.messages_buf) ~= back_tick then
+  fail('same-channel refresh after a switch rebuilt the message buffer')
+end
+if message_text() ~= shown_back then
+  fail('same-channel refresh after a switch changed the message buffer')
+end
+line('channel_switch_restores_messages=true')
+
 if plugin.get_state().connected then
   plugin.disconnect()
 end
@@ -583,6 +640,20 @@ if not plugin.get_state().connected then
   fail('open() did not finish authentication before returning')
 end
 line('open_waits_for_auth_not_a_timer=true')
+
+local function assert_slack_windows(label)
+  local live = ui.get_state()
+  for _, key in ipairs({ 'channels_win', 'messages_win', 'input_win' }) do
+    local win = live[key]
+    if type(win) ~= 'number' or not vim.api.nvim_win_is_valid(win) then
+      fail(label .. ' left ' .. key .. ' invalid')
+    end
+  end
+end
+assert_slack_windows('first ui.open')
+ui.open()
+assert_slack_windows('second ui.open')
+line('reopen_keeps_windows=true')
 
 for _, call in ipairs(calls()) do
   if argv_of(call):find(dummy, 1, true) then
