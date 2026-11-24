@@ -158,6 +158,7 @@ All keybindings work in normal mode unless specified otherwise.
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
+| `/` | Fuzzy-find a channel. Arrows move, `<Enter>` opens that chat, `<Esc>` closes |
 | `j` | Move down to next channel |
 | `k` | Move up to previous channel |
 | `<Enter>` or `l` | Open selected channel |

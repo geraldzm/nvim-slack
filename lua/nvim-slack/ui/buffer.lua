@@ -70,6 +70,13 @@ local state = {
   buffer_view = nil,
   buffer_channel_id = nil,
   buffer_thread_key = nil,
+
+  -- nil means the sidebar is not filtering. An empty string shows every channel.
+  filter_query = nil,
+  filter_cursor = 1,
+  filter_matches = nil,
+  filter_win = nil,
+  filter_buf = nil,
 }
 
 local function newest_ts(messages)
@@ -184,10 +191,35 @@ function M.setup_channel_buffer()
 
   -- Keymaps
   local opts = { buffer = buf, silent = true }
-  vim.keymap.set('n', '<CR>', function() M.open_channel() end, opts)
-  vim.keymap.set('n', 'l', function() M.open_channel() end, opts)
-  vim.keymap.set('n', 'j', function() M.move_channel_cursor(1) end, opts)
-  vim.keymap.set('n', 'k', function() M.move_channel_cursor(-1) end, opts)
+  vim.keymap.set('n', '<CR>', function()
+    if state.filter_query ~= nil then
+      M.accept_channel_filter()
+    else
+      M.open_channel()
+    end
+  end, opts)
+  vim.keymap.set('n', 'l', function()
+    if state.filter_query ~= nil then
+      M.accept_channel_filter()
+    else
+      M.open_channel()
+    end
+  end, opts)
+  vim.keymap.set('n', 'j', function()
+    if state.filter_query ~= nil then
+      M.move_filter(vim.v.count1)
+    else
+      M.move_channel_cursor(vim.v.count1)
+    end
+  end, opts)
+  vim.keymap.set('n', 'k', function()
+    if state.filter_query ~= nil then
+      M.move_filter(-vim.v.count1)
+    else
+      M.move_channel_cursor(-vim.v.count1)
+    end
+  end, opts)
+  vim.keymap.set('n', '/', function() M.open_channel_finder() end, opts)
   vim.keymap.set('n', 'r', function() M.refresh_channels() end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   vim.keymap.set('n', 'i', function() M.focus_input() end, opts)
@@ -383,6 +415,12 @@ function M.keep_layout()
     vim.api.nvim_set_option_value('winfixheight', true, { win = win })
     vim.api.nvim_win_set_height(win, 1)
   end
+  local filter = state.filter_win
+  local channels = state.channels_win
+  if filter and channels and vim.api.nvim_win_is_valid(filter) and vim.api.nvim_win_is_valid(channels) then
+    local width = math.max(1, vim.api.nvim_win_get_width(channels))
+    vim.api.nvim_win_set_width(filter, width)
+  end
 end
 
 local function row_label(channel, users)
@@ -399,6 +437,202 @@ local function row_label(channel, users)
   return name
 end
 
+local function lower_ascii(text)
+  return (tostring(text):gsub('%a', string.lower))
+end
+
+-- Subsequence score. nil means the needle does not fit in the haystack.
+local function fuzzy_score(needle, haystack)
+  if needle == '' then
+    return 1
+  end
+  local n = lower_ascii(needle)
+  local h = lower_ascii(haystack)
+  local score = 0
+  local from = 1
+  local prev = 0
+  for i = 1, #n do
+    local found = h:find(n:sub(i, i), from, true)
+    if not found then
+      return nil
+    end
+    score = score + 10
+    if found == prev + 1 then
+      score = score + 8
+    end
+    if found == 1 or h:sub(found - 1, found - 1):match('[%s%p]') then
+      score = score + 6
+    end
+    prev = found
+    from = found + 1
+  end
+  return score - #h
+end
+
+local function fuzzy_query_score(query, haystack)
+  if query == nil or query == '' then
+    return 1
+  end
+  local total = 0
+  local saw = false
+  for token in tostring(query):gmatch('%S+') do
+    local score = fuzzy_score(token, haystack)
+    if not score then
+      return nil
+    end
+    total = total + score
+    saw = true
+  end
+  if not saw then
+    return 1
+  end
+  return total
+end
+
+local function channel_search_text(channel, label)
+  local parts = { label or '', channel.name or '', channel.name_normalized or '', channel.id or '', channel.user or '' }
+  if channel.is_im and channel.user then
+    local users = require('nvim-slack.api.users')
+    if users.is_cached(channel.user) then
+      table.insert(parts, users.get_display_name(channel.user))
+    end
+  end
+  return table.concat(parts, ' ')
+end
+
+local function ranked_channels(users)
+  local ranked = {}
+  for i, channel in ipairs(state.channels) do
+    local label = row_label(channel, users)
+    local score = fuzzy_query_score(state.filter_query, channel_search_text(channel, label))
+    if score then
+      table.insert(ranked, { index = i, channel = channel, label = label, score = score })
+    end
+  end
+  table.sort(ranked, function(a, b)
+    if a.score ~= b.score then
+      return a.score > b.score
+    end
+    return a.index < b.index
+  end)
+  return ranked
+end
+
+function M.open_channel_finder()
+  if not state.channels_win or not vim.api.nvim_win_is_valid(state.channels_win) then
+    return
+  end
+  if state.filter_win and vim.api.nvim_win_is_valid(state.filter_win) then
+    vim.api.nvim_set_current_win(state.filter_win)
+    vim.cmd('startinsert')
+    return
+  end
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  state.filter_buf = buf
+  vim.api.nvim_set_option_value('buftype', 'nofile', { buf = buf })
+  vim.api.nvim_set_option_value('bufhidden', 'wipe', { buf = buf })
+  vim.api.nvim_set_option_value('swapfile', false, { buf = buf })
+  local width = math.max(1, vim.api.nvim_win_get_width(state.channels_win))
+  state.filter_win = vim.api.nvim_open_win(buf, true, {
+    relative = 'win',
+    win = state.channels_win,
+    width = width,
+    height = 1,
+    row = 0,
+    col = 0,
+    focusable = true,
+    style = 'minimal',
+    border = 'none',
+  })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '' })
+  local ns = vim.api.nvim_create_namespace('slack_filter')
+  local function paint_prompt()
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return
+    end
+    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    local text = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ''
+    if text == '' then
+      vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
+        virt_text = { { 'filter channels', 'Comment' } },
+        virt_text_pos = 'overlay',
+      })
+    end
+  end
+  paint_prompt()
+  state.filter_query = ''
+  state.filter_cursor = 1
+  M.render_channels()
+
+  local opts = { buffer = buf, silent = true }
+  vim.keymap.set({ 'i', 'n' }, '<CR>', function() M.accept_channel_filter() end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<Esc>', function() M.close_channel_filter() end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<C-c>', function() M.close_channel_filter() end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<Down>', function() M.move_filter(vim.v.count1) end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<C-n>', function() M.move_filter(vim.v.count1) end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<Up>', function() M.move_filter(-vim.v.count1) end, opts)
+  vim.keymap.set({ 'i', 'n' }, '<C-p>', function() M.move_filter(-vim.v.count1) end, opts)
+
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
+    buffer = buf,
+    callback = function()
+      if not state.filter_buf or not vim.api.nvim_buf_is_valid(state.filter_buf) then
+        return
+      end
+      local line = vim.api.nvim_buf_get_lines(state.filter_buf, 0, 1, false)[1] or ''
+      state.filter_query = line
+      state.filter_cursor = 1
+      paint_prompt()
+      M.render_channels()
+    end,
+  })
+  vim.cmd('startinsert')
+end
+
+function M.close_channel_filter()
+  state.filter_query = nil
+  state.filter_matches = nil
+  state.filter_cursor = 1
+  local win = state.filter_win
+  state.filter_win = nil
+  state.filter_buf = nil
+  if win and vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_win_close(win, true)
+  end
+  if state.channels_win and vim.api.nvim_win_is_valid(state.channels_win) then
+    vim.api.nvim_set_current_win(state.channels_win)
+  end
+  M.render_channels()
+end
+
+function M.move_filter(delta)
+  local matches = state.filter_matches or {}
+  if #matches == 0 then
+    return
+  end
+  state.filter_cursor = math.max(1, math.min(#matches, (state.filter_cursor or 1) + delta))
+  M.render_channels()
+  if state.filter_win and state.filter_buf and vim.api.nvim_win_is_valid(state.filter_win) then
+    local line = vim.api.nvim_buf_get_lines(state.filter_buf, 0, 1, false)[1] or ''
+    vim.api.nvim_win_set_cursor(state.filter_win, { 1, #line })
+  end
+end
+
+function M.accept_channel_filter()
+  local matches = state.filter_matches or {}
+  local picked = matches[state.filter_cursor or 1]
+  if not picked then
+    return
+  end
+  state.channel_cursor = picked.index
+  M.close_channel_filter()
+  M.open_channel()
+  if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
+    vim.api.nvim_set_current_win(state.messages_win)
+  end
+end
+
 -- Render channel list
 function M.render_channels()
   if not state.channels_buf or not vim.api.nvim_buf_is_valid(state.channels_buf) then
@@ -411,21 +645,43 @@ function M.render_channels()
   local highlights = {}
   local users = require('nvim-slack.api.users')
 
-  table.insert(lines, ' CHANNELS')
+  table.insert(lines, state.filter_query ~= nil and ' FIND' or ' CHANNELS  /')
   table.insert(lines, ' ' .. string.rep('─', 28))
 
-  for i, channel in ipairs(state.channels) do
+  local entries
+  if state.filter_query ~= nil then
+    entries = ranked_channels(users)
+    state.filter_matches = entries
+    if #entries == 0 then
+      state.filter_cursor = 1
+    else
+      state.filter_cursor = math.max(1, math.min(state.filter_cursor or 1, #entries))
+    end
+  else
+    state.filter_matches = nil
+    entries = {}
+    for i, channel in ipairs(state.channels) do
+      table.insert(entries, { index = i, channel = channel, label = row_label(channel, users) })
+    end
+  end
+
+  if state.filter_query ~= nil and #entries == 0 then
+    table.insert(lines, '  no match')
+  end
+
+  for pos, entry in ipairs(entries) do
+    local channel = entry.channel
+    local name = entry.label
     local prefix = '  '
     if channel.has_unreads then
       prefix = '● '
     end
 
-    local name = row_label(channel, users)
-
+    local selected = state.filter_query ~= nil and pos == state.filter_cursor or entry.index == state.channel_cursor
     local line = prefix .. name
-    if i == state.channel_cursor then
+    if selected then
       line = '▸ ' .. name
-      table.insert(highlights, { i + 1, 'SlackChannelSelected' })
+      table.insert(highlights, { #lines + 1, 'SlackChannelSelected' })
     end
 
     table.insert(lines, line)
@@ -826,6 +1082,14 @@ end
 function M.close()
   -- Stop polling first
   M.stop_polling()
+
+  if state.filter_win and vim.api.nvim_win_is_valid(state.filter_win) then
+    vim.api.nvim_win_close(state.filter_win, true)
+  end
+  state.filter_win = nil
+  state.filter_buf = nil
+  state.filter_query = nil
+  state.filter_matches = nil
 
   for _, win in ipairs({ state.channels_win, state.messages_win, state.input_win }) do
     if win and vim.api.nvim_win_is_valid(win) then

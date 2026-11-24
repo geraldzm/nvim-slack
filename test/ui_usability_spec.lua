@@ -121,6 +121,41 @@ if not named then
 end
 line('names_without_moving=true')
 
+state.channels = {
+  { id = 'C_ALPHA', name = 'alpha' },
+  { id = 'C_BETA', name = 'beta' },
+  { id = 'C_ALPHABET', name = 'alphabet' },
+}
+state.current_channel = nil
+ui.open_channel_finder()
+if not state.filter_win or not vim.api.nvim_win_is_valid(state.filter_win) then
+  fail('finder window did not open on the channel list')
+end
+if vim.api.nvim_win_get_height(state.filter_win) ~= 1 then
+  fail('finder window is ' .. vim.api.nvim_win_get_height(state.filter_win) .. ' lines')
+end
+vim.api.nvim_buf_set_lines(state.filter_buf, 0, -1, false, { 'bet' })
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.filter_buf })
+local found = channel_text()
+line('FILTER')
+line(found)
+local first = found:match('▸ ([^\n]+)')
+if first ~= '#beta' then
+  fail('filter did not rank beta first: ' .. found)
+end
+if found:find('#alpha\n', 1, true) or found:find('▸ #alpha', 1, true) then
+  fail('filter kept alpha for query bet: ' .. found)
+end
+ui.accept_channel_filter()
+if not state.current_channel or state.current_channel.id ~= 'C_BETA' then
+  fail('enter did not open the filtered channel')
+end
+local shown = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+if not shown:find('hello', 1, true) then
+  fail('opening the filtered channel did not show its chat')
+end
+line('finder_opens_chat=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
