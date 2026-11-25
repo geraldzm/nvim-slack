@@ -230,6 +230,7 @@ function M.setup_channel_buffer()
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   map_chat_jumps(buf)
+  M.reload_on_edit(buf, 'channels')
 end
 
 -- Setup message buffer
@@ -273,13 +274,8 @@ function M.setup_message_buffer()
     end,
   })
 
-  -- :e reloads a file. On this buffer it fetches the open chat or thread.
-  vim.api.nvim_create_autocmd('BufReadCmd', {
-    buffer = buf,
-    callback = function()
-      M.reload_chat()
-    end,
-  })
+  -- :e reloads a file. On this buffer it fetches the open chat, thread, or list.
+  M.reload_on_edit(buf, 'messages')
 
   -- Keymaps
   local opts = { buffer = buf, silent = true }
@@ -390,6 +386,36 @@ function M.setup_input_buffer()
   vim.keymap.set('n', '<CR>', function() M.send_message() end, opts)
   map_chat_jumps(buf)
   require('nvim-slack.ui.mentions').attach(buf)
+  M.reload_on_edit(buf, 'input')
+end
+
+-- :e anywhere reloads the open chat, thread, or threads list. :edit clears
+-- the buffer first, so each pane puts its own text back before that reload.
+function M.reload_on_edit(buf, kind)
+  if not buf then
+    return
+  end
+  local draft
+  vim.api.nvim_create_autocmd('BufUnload', {
+    buffer = buf,
+    callback = function()
+      if kind == 'input' and vim.api.nvim_buf_is_valid(buf) then
+        draft = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufReadCmd', {
+    buffer = buf,
+    callback = function()
+      if kind == 'channels' then
+        M.render_channels()
+      elseif kind == 'input' and draft and vim.api.nvim_buf_is_valid(buf) then
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, draft)
+        M.paint_input_prompt()
+      end
+      M.reload_chat()
+    end,
+  })
 end
 
 -- Refresh channel list
@@ -1401,9 +1427,12 @@ end
 
 -- A later call skips the history request and the buffer rebuild when the
 -- newest loaded timestamp is unchanged. Pass force to fetch again.
--- :e on the chat. Same fetch as r: the thread when one is open, otherwise the channel.
+-- :e on any Slack pane. Same fetch as r: the threads list, the open thread,
+-- or the channel.
 function M.reload_chat()
   if state.view_mode == 'threads' then
+    -- :edit already cleared the lines. Draw the current list, then rescan.
+    M.render_threads()
     M.scan_threads({ force = true })
   elseif state.view_mode == 'thread' and state.thread_parent then
     M.refresh_thread({ force = true })
@@ -2181,6 +2210,9 @@ function M.scan_threads(opts)
   end
   state.thread_scanning = true
   local channel_index = 0
+  -- A refresh keeps the rows already on screen until the new 20 are ready.
+  -- The first open still reveals one thread at a time, newest first.
+  local hold = opts.force == true
 
   local function still_here()
     return id == thread_scan_id and state.view_mode == 'threads'
@@ -2188,6 +2220,9 @@ function M.scan_threads(opts)
 
   local function paint(final)
     if not still_here() then
+      return
+    end
+    if hold and not final then
       return
     end
     local signature = thread_list_signature()
@@ -2225,11 +2260,14 @@ function M.scan_threads(opts)
         return
       end
       local parent = replies and replies[1]
-      if not parent then
+      local got = parent and (parent.ts or parent.thread_ts)
+      if not parent or tostring(got) ~= tostring(entry.thread_ts) then
         parent = {
           ts = entry.thread_ts,
           text = entry.text,
+          user = entry.user,
           latest_reply = entry.latest_reply,
+          subscribed = entry.subscribed,
         }
       end
       threads.observe_parent(entry.channel_id, parent)

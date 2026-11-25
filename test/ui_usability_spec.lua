@@ -740,6 +740,98 @@ if state.view_mode ~= 'thread' then
 end
 line('edit_reloads_thread=true')
 
+-- :e from any pane reloads the threads list and does not clear it first.
+;(function()
+  local function message_text()
+    return table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  end
+  local threads_mod = require('nvim-slack.ui.threads')
+  local saved_channels = state.channels
+  local saved_current = state.current_channel
+  threads_mod.reset()
+  local ts = '2100000099.000001'
+  threads_mod.observe_parent('C_RELOAD', {
+    type = 'message',
+    user = 'U_ZED',
+    text = 'reload me',
+    ts = ts,
+    thread_ts = ts,
+    reply_count = 1,
+    latest_reply = ts,
+    subscribed = true,
+    unread_count = 0,
+    last_read = ts,
+  })
+  state.channels = { { id = 'C_RELOAD', name = 'reload' } }
+  state.current_channel = state.channels[1]
+  state.view_mode = 'threads'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.follow_bottom = false
+  ui.render_channels()
+  ui.render_threads()
+  if not message_text():find('reload me', 1, true) then
+    fail(':e fixture did not render: ' .. message_text())
+  end
+
+  local function edit_from(win)
+    vim.api.nvim_set_current_win(win)
+    local seen = call_set()
+    local ok, err = pcall(vim.cmd, 'edit')
+    if not ok then
+      fail(':e failed: ' .. tostring(err))
+    end
+    local kept = message_text()
+    if not kept:find('reload me', 1, true) then
+      fail(':e cleared the thread list: ' .. kept)
+    end
+    if state.view_mode ~= 'threads' then
+      fail(':e left the threads list')
+    end
+    if not vim.wait(8000, function()
+      return state.thread_scanning == false
+    end, 20) then
+      fail(':e did not finish the thread rescan')
+    end
+    local hit = false
+    for _, body in ipairs(new_calls(seen)) do
+      if body:find('conversations.history', 1, true) and body:find('C_RELOAD', 1, true) then
+        hit = true
+      end
+    end
+    if not hit then
+      fail(':e did not rescan threads')
+    end
+    kept = message_text()
+    if not kept:find('reload me', 1, true) then
+      fail(':e dropped the thread after the rescan: ' .. kept)
+    end
+  end
+
+  edit_from(state.messages_win)
+  edit_from(state.channels_win)
+  local side = table.concat(vim.api.nvim_buf_get_lines(state.channels_buf, 0, -1, false), '\n')
+  if not side:find('CHANNELS', 1, true) or not side:find('reload', 1, true) then
+    fail(':e cleared the channel list: ' .. side)
+  end
+  vim.api.nvim_set_current_win(state.input_win)
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'keep this draft' })
+  edit_from(state.input_win)
+  local draft = table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), '\n')
+  if draft ~= 'keep this draft' then
+    fail(':e cleared the draft: ' .. draft)
+  end
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  ui.paint_input_prompt()
+  threads_mod.reset()
+  state.channels = saved_channels
+  state.current_channel = saved_current
+  state.view_mode = 'channel'
+  ui.render_channels()
+  vim.api.nvim_set_current_win(state.messages_win)
+  line('edit_reloads_threads=true')
+end)()
+
 local picker = require('nvim-slack.ui.reactions')
 state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
 state.view_mode = 'channel'

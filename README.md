@@ -166,6 +166,7 @@ The direction is relative to the window you are in. From the chat, left moves to
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `r` | Refresh channel list |
+| `:e` | Reload the open chat, thread, or threads list |
 | `q` | Close Slack |
 
 The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` toggles the threads list in that pane. The channel list, the chat, and the composer show relative line numbers.
@@ -182,7 +183,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `n` | Leave a thread and return to the channel. From the thread list, return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
-| `:e` | Reload this chat from Slack |
+| `:e` | Reload this chat, the open thread, or the threads list |
 | `q` | Close Slack |
 
 #### Message Actions (requires selected message)
@@ -199,7 +200,7 @@ A shared file is a line under the message, `File: traces.zip  19 MB`. Press Ente
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
-`T` shows the 20 most recent threads you follow, newest first, and `T` again returns to the chat. Older threads are left out and are not looked up. Each line is where the thread is and the start of the thread. A thread with new replies also shows how many are new. The list comes from the recent history of your channels and DMs. Those histories are read first, then the 20 newest are shown starting with the newest reply. Enter opens that thread. Opening it clears the new-reply mark and leaves the thread in the list. `n` returns to that same row, and `n` from the list returns to the channel. `r` looks again. Slack on the web keeps its own unread mark until you open the thread there.
+`T` shows the 20 most recent threads you follow, newest first, and `T` again returns to the chat. Older threads are left out and are not looked up. Each line is where the thread is and the start of the thread. A thread with new replies also shows how many are new. The list comes from the recent history of your channels and DMs. Those histories are read first, then the 20 newest are shown starting with the newest reply. Enter opens that thread. Opening it clears the new-reply mark and leaves the thread in the list. `n` returns to that same row, and `n` from the list returns to the channel. `r` or `:e` looks again. `:e` does that from the channel list, the threads list, and the composer. Slack on the web keeps its own unread mark until you open the thread there.
 
 #### Thread View
 | Key | Action |
@@ -225,6 +226,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `<Ctrl-o>` | Normal | Older chat |
 | `<Ctrl-i>` | Normal | Newer chat |
 | `i` | Normal | Start typing |
+| `:e` | Normal | Reload the open chat, thread, or threads list |
 | `<Esc>` | Insert | Stop typing |
 | `@` | Insert | Mention someone by name |
 
