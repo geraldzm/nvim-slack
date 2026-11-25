@@ -142,7 +142,8 @@ end
 
 -- Drop tokens that still name a pasted image. The typed words stay.
 -- Images whose token was deleted are left out. Only spaces and tabs around a
--- token collapse, so a line break beside the token stays in the message.
+-- token collapse. The letters on either side stay, including a one-letter
+-- word between two tokens, and a line break beside a token stays.
 function M.outgoing(text)
   local list = {}
   local seen = {}
@@ -158,9 +159,16 @@ function M.outgoing(text)
     end
     return '\0'
   end)
-  stripped = stripped:gsub('[ \t%z]*%z[ \t%z]*', '\0')
-  stripped = stripped:gsub('([^\n \t])%z([^\n \t])', '%1 %2')
-  stripped = stripped:gsub('%z', '')
+  -- Peek at the bytes beside each token. The match is only the token and its
+  -- horizontal padding, so a short word between two tokens is not consumed.
+  stripped = stripped:gsub('()([ \t]*%z[ \t%z]*)()', function(at, _, after)
+    local prev = at > 1 and stripped:sub(at - 1, at - 1) or ''
+    local nxt = stripped:sub(after, after)
+    if prev ~= '' and prev ~= '\n' and prev ~= '\r' and nxt ~= '' and nxt ~= '\n' and nxt ~= '\r' then
+      return ' '
+    end
+    return ''
+  end)
   return vim.trim(stripped), list
 end
 

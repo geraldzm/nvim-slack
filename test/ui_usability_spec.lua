@@ -3212,6 +3212,47 @@ end)()
     fail('a sent multi-line draft stayed in the composer')
   end
 
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><C-v><Esc>')
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'see [Image #1] a [Image #2] shot' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  seen = call_set()
+  composer_keys('<CR>')
+  sent = new_calls(seen)
+  completes = select_calls(sent, 'files.completeUploadExternal')
+  if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 2 then
+    fail('two images around a short word did not upload')
+  end
+  if form_value(completes[1], 'initial_comment') ~= 'see a shot' then
+    fail('a short word between images was lost: ' .. form_value(completes[1], 'initial_comment'))
+  end
+  if #select_calls(sent, 'chat.postMessage') ~= 0 then
+    fail('a short word between images was posted again without the files')
+  end
+  if draft() ~= '' then
+    fail('a sent short-word draft stayed in the composer')
+  end
+
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><C-v><Esc>')
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'a [Image #1] b [Image #2] c' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  seen = call_set()
+  composer_keys('<CR>')
+  sent = new_calls(seen)
+  completes = select_calls(sent, 'files.completeUploadExternal')
+  if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 2 then
+    fail('single letters around images did not upload')
+  end
+  if form_value(completes[1], 'initial_comment') ~= 'a b c' then
+    fail('single letters between images were lost: ' .. form_value(completes[1], 'initial_comment'))
+  end
+  if draft() ~= '' then
+    fail('a sent single-letter draft stayed in the composer')
+  end
+
   state.view_mode = 'thread'
   state.thread_parent = { ts = '4.000', thread_ts = '4.000', user = 'U_ZED', text = 'parent' }
   state.thread_ts = nil
