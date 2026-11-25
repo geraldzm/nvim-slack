@@ -1718,7 +1718,6 @@ local function open_file_preview(path, kind)
     return
   end
   preview_win = win
-  vim.keymap.set('n', 'q', close_file_preview, { buffer = buf, silent = true, nowait = true })
   local attached = pcall(function()
     if kind == 'document' then
       image.doc.attach(buf)
@@ -1726,6 +1725,9 @@ local function open_file_preview(path, kind)
       image.buf.attach(buf, { src = path })
     end
   end)
+  -- snacks may bind q on the image buffer. This viewer closes with Escape.
+  pcall(vim.keymap.del, 'n', 'q', { buffer = buf })
+  vim.keymap.set('n', '<Esc>', close_file_preview, { buffer = buf, silent = true, nowait = true })
   if not attached then
     notify_preview_unavailable()
   end

@@ -1546,6 +1546,32 @@ local function preview_named(line_fragment, name, expect_kind)
   return item
 end
 preview_named('File: shot.png', 'shot.png', 'image')
+local preview, preview_buf
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+  if vim.api.nvim_win_is_valid(win) then
+    local buf = vim.api.nvim_win_get_buf(win)
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(buf, 'n')) do
+      if map.lhs == '<Esc>' then
+        preview = win
+        preview_buf = buf
+      end
+    end
+  end
+end
+if not preview then
+  fail('the image preview has no Escape key')
+end
+for _, map in ipairs(vim.api.nvim_buf_get_keymap(preview_buf, 'n')) do
+  if map.lhs == 'q' then
+    fail('q still closes the image preview')
+  end
+end
+vim.api.nvim_set_current_win(preview)
+local typed = vim.api.nvim_replace_termcodes('<Esc>', true, false, true)
+vim.api.nvim_feedkeys(typed, 'x', false)
+if vim.api.nvim_win_is_valid(preview) then
+  fail('Escape left the image preview open')
+end
 preview_named('File: clip.mp4', 'clip.mp4', 'image')
 preview_named('File: paper.pdf', 'paper.pdf', 'image')
 preview_named('File: notes.md', 'notes.md', 'document')
