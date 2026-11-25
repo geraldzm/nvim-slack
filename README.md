@@ -155,11 +155,15 @@ The channel list, the chat, and the composer are ordinary Neovim windows, same a
 
 The direction is relative to the window you are in. From the chat, left moves to the channel list. From the channel list, left again leaves Neovim and selects the tmux pane on the left when there is one. The same rule applies down from the composer and right from the chat. `h`, `j`, `k`, and `l` stay inside the current pane. `n` in the chat leaves a thread.
 
+`<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. The thread list is not a chat: from that list, `<Ctrl-o>` opens the previous chat. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
+
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
 | `<Enter>` or `l` | Open the channel on the cursor line |
 | `T` | Toggle the threads list |
+| `<Ctrl-o>` | Older chat |
+| `<Ctrl-i>` | Newer chat |
 | `r` | Refresh channel list |
 | `q` | Close Slack |
 
@@ -172,6 +176,8 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
 | `T` | Toggle the threads list |
+| `<Ctrl-o>` | Older chat |
+| `<Ctrl-i>` | Newer chat |
 | `n` | Leave a thread and return to the channel. From the thread list, return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
@@ -197,6 +203,8 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `j`/`k` | Move down or up one line |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `T` | Toggle the threads list |
+| `<Ctrl-o>` | Older chat |
+| `<Ctrl-i>` | Newer chat |
 | `n` | Go back. From a thread opened in the list, return to that same row |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
@@ -209,6 +217,8 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 |-----|------|--------|
 | `<Ctrl-Enter>` | Insert | Send message |
 | `<Enter>` | Normal | Send message |
+| `<Ctrl-o>` | Normal | Older chat |
+| `<Ctrl-i>` | Normal | Newer chat |
 | `i` | Normal | Start typing |
 | `<Esc>` | Insert | Stop typing |
 | `@` | Insert | Mention someone by name |

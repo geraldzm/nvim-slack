@@ -77,6 +77,9 @@ local state = {
   rendering = false,
 }
 
+-- Assigned while the jump list is built below. M.open records the restored chat.
+local remember_chat
+
 local function newest_ts(messages)
   if not messages or #messages == 0 then
     return false
@@ -168,6 +171,25 @@ function M.open()
   elseif state.current_channel then
     M.refresh_messages()
   end
+  remember_chat()
+end
+
+-- Ctrl-O / Ctrl-I walk chats. The mapping runs after the key, so the key is
+-- not typed into the chat or the composer. Count is read before the schedule.
+local function map_chat_jumps(buf)
+  local opts = { buffer = buf, silent = true }
+  vim.keymap.set('n', '<C-o>', function()
+    local count = vim.v.count1
+    vim.schedule(function()
+      M.jump_chat(-count)
+    end)
+  end, opts)
+  vim.keymap.set('n', '<C-i>', function()
+    local count = vim.v.count1
+    vim.schedule(function()
+      M.jump_chat(count)
+    end)
+  end, opts)
 end
 
 -- Setup channel list buffer
@@ -207,6 +229,7 @@ function M.setup_channel_buffer()
     vim.schedule(M.toggle_threads)
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
+  map_chat_jumps(buf)
 end
 
 -- Setup message buffer
@@ -319,6 +342,7 @@ function M.setup_message_buffer()
   for key, how in pairs(edit_keys) do
     vim.keymap.set('n', key, function() M.begin_message_edit(how) end, opts)
   end
+  map_chat_jumps(buf)
 end
 
 -- Setup input buffer
@@ -360,6 +384,7 @@ function M.setup_input_buffer()
   local opts = { buffer = buf, silent = true }
   vim.keymap.set('i', '<C-Enter>', function() M.send_message() end, opts)
   vim.keymap.set('n', '<CR>', function() M.send_message() end, opts)
+  map_chat_jumps(buf)
   require('nvim-slack.ui.mentions').attach(buf)
 end
 
@@ -837,13 +862,109 @@ function M.render_channels()
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.channels_buf })
 end
 
--- Open selected channel
-function M.open_channel()
-  if state.channel_cursor < 1 or state.channel_cursor > #state.channels then
+-- Chats you have opened. Same rule as Neovim's jump list: the index is the
+-- chat on screen, older chats sit behind it, newer chats sit ahead of it.
+-- Ctrl-O and Ctrl-I only move the index. Another visit drops the newer ones.
+-- The threads list is a browser, not a chat, so it is not stored.
+local chat_jumps = {}
+local chat_jump_at = 0
+local chat_jump_restore = false
+local CHAT_JUMP_LIMIT = 100
+
+local function chat_parent(parent)
+  if not parent then
+    return nil
+  end
+  local ts = parent.thread_ts or parent.ts
+  if not ts or ts == '' then
+    return nil
+  end
+  return {
+    ts = parent.ts or ts,
+    thread_ts = ts,
+    text = parent.text,
+    user = parent.user,
+    latest_reply = parent.latest_reply,
+  }
+end
+
+local function chat_place()
+  if state.view_mode == 'thread' and state.current_channel and state.current_channel.id then
+    local parent = chat_parent(state.thread_parent)
+    if not parent then
+      return nil
+    end
+    return {
+      kind = 'thread',
+      channel_id = state.current_channel.id,
+      thread_ts = parent.thread_ts,
+      channel = state.current_channel,
+      parent = parent,
+      origin = state.thread_origin,
+    }
+  end
+  if state.view_mode == 'channel' and state.current_channel and state.current_channel.id then
+    return {
+      kind = 'channel',
+      channel_id = state.current_channel.id,
+      channel = state.current_channel,
+    }
+  end
+  return nil
+end
+
+local function same_chat(a, b)
+  if not a or not b or a.kind ~= b.kind or a.channel_id ~= b.channel_id then
+    return false
+  end
+  if a.kind == 'thread' then
+    return a.thread_ts == b.thread_ts
+  end
+  return true
+end
+
+remember_chat = function()
+  if chat_jump_restore then
     return
   end
+  local place = chat_place()
+  if not place then
+    return
+  end
+  if chat_jump_at >= 1 and same_chat(chat_jumps[chat_jump_at], place) then
+    chat_jumps[chat_jump_at] = place
+    return
+  end
+  for i = #chat_jumps, chat_jump_at + 1, -1 do
+    chat_jumps[i] = nil
+  end
+  chat_jumps[#chat_jumps + 1] = place
+  chat_jump_at = #chat_jumps
+  while #chat_jumps > CHAT_JUMP_LIMIT do
+    table.remove(chat_jumps, 1)
+    chat_jump_at = chat_jump_at - 1
+  end
+end
 
-  local channel = state.channels[state.channel_cursor]
+-- n can land on the chat you just left. Step back so Ctrl-I can open it
+-- again, instead of storing that return as a new visit.
+local function step_back_chat()
+  if chat_jump_restore then
+    return
+  end
+  local place = chat_place()
+  if not place then
+    return
+  end
+  if chat_jump_at >= 2 and same_chat(chat_jumps[chat_jump_at - 1], place) then
+    chat_jump_at = chat_jump_at - 1
+    chat_jumps[chat_jump_at] = place
+    return
+  end
+  remember_chat()
+end
+
+local function activate_channel(channel)
   state.current_channel = channel
   state.view_mode = 'channel'
   state.thread_parent = nil
@@ -852,9 +973,87 @@ function M.open_channel()
   state.is_thread_reply = false
   state.selected_message = nil
   state.follow_bottom = true
-
   M.refresh_messages()
   M.update_location_bar()
+end
+
+local function activate_thread(channel, parent, origin)
+  state.current_channel = channel
+  state.thread_origin = origin or 'channel'
+  state.thread_parent = parent
+  state.thread_messages = {}
+  state.thread_ts = nil
+  state.is_thread_reply = false
+  state.selected_message = nil
+  state.follow_bottom = true
+  state.mark_thread_on_load = true
+  state.view_mode = 'thread'
+  M.stop_thread_scan()
+  M.refresh_thread({ force = true })
+end
+
+local function show_chat(place)
+  M.stop_thread_scan()
+  if place.kind == 'channel' and place.channel then
+    local channel = place.channel
+    for i, item in ipairs(state.channels or {}) do
+      if item.id == place.channel_id then
+        channel = item
+        state.channel_cursor = i
+        break
+      end
+    end
+    activate_channel(channel)
+    return true
+  end
+  if place.kind == 'thread' and place.channel and place.parent then
+    local channel = place.channel
+    for _, item in ipairs(state.channels or {}) do
+      if item.id == place.channel_id then
+        channel = item
+        break
+      end
+    end
+    activate_thread(channel, place.parent, place.origin)
+    return true
+  end
+  return false
+end
+
+function M.jump_chat(delta)
+  if type(delta) ~= 'number' or delta == 0 or chat_jump_at < 1 then
+    return
+  end
+  if M.message_dirty() then
+    vim.notify('Finish editing your message first', vim.log.levels.WARN)
+    return
+  end
+  local target = chat_jump_at + delta
+  if target < 1 then
+    target = 1
+  end
+  if target > #chat_jumps then
+    target = #chat_jumps
+  end
+  if target == chat_jump_at then
+    return
+  end
+  chat_jump_restore = true
+  local shown = show_chat(chat_jumps[target])
+  chat_jump_restore = false
+  if shown then
+    chat_jump_at = target
+  end
+end
+
+-- Open selected channel
+function M.open_channel()
+  if state.channel_cursor < 1 or state.channel_cursor > #state.channels then
+    return
+  end
+
+  activate_channel(state.channels[state.channel_cursor])
+  remember_chat()
 end
 
 -- Refresh messages for current channel.
@@ -1673,6 +1872,9 @@ function M.close()
   state.buffer_view = nil
   state.buffer_channel_id = nil
   state.buffer_thread_key = nil
+  chat_jumps = {}
+  chat_jump_at = 0
+  chat_jump_restore = false
 end
 
 -- Get current state (for debugging)
@@ -1709,6 +1911,7 @@ function M.open_thread()
   state.view_mode = 'thread'
   state.follow_bottom = true
   M.refresh_thread({ force = true })
+  remember_chat()
 end
 
 local thread_scanned_at = {}
@@ -2015,6 +2218,7 @@ function M.open_listed_thread()
   state.mark_thread_on_load = true
   state.view_mode = 'thread'
   M.refresh_thread({ force = true })
+  remember_chat()
 end
 
 -- Render thread view
@@ -2098,6 +2302,7 @@ function M.leave_threads()
   if cached then
     state.follow_bottom = back == nil
     M.render_messages({ ignore_edits = true, view = back })
+    step_back_chat()
     return
   end
   state.follow_bottom = true
@@ -2106,6 +2311,7 @@ function M.leave_threads()
   else
     M.render_messages({ ignore_edits = true })
   end
+  step_back_chat()
 end
 
 -- Leave a thread, or leave the threads list.
@@ -2129,6 +2335,7 @@ function M.go_back()
     state.thread_origin = nil
     state.follow_bottom = true
     M.render_messages({ ignore_edits = true })
+    step_back_chat()
     return
   end
   if state.view_mode == 'threads' then

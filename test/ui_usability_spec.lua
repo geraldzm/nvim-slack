@@ -1316,6 +1316,104 @@ if not back_hl.SlackBody and not back_hl.SlackSelf and not back_hl.SlackTime the
 end
 line('unread_threads=true')
 
+local function jump_key(key, mode, win)
+  vim.api.nvim_set_current_win(win)
+  return vim.fn.maparg(key, mode, false, true)
+end
+for _, win in ipairs({ state.messages_win, state.channels_win, state.input_win }) do
+  for _, key in ipairs({ '<C-o>', '<C-i>' }) do
+    local map = jump_key(key, 'n', win)
+    if map.buffer ~= 1 then
+      fail(key .. ' does not walk chats')
+    end
+    local insert_map = jump_key(key, 'i', win)
+    if insert_map.buffer == 1 then
+      fail(key .. ' is mapped while typing')
+    end
+  end
+end
+
+state.channels = {
+  { id = 'C_ONE', name = 'one' },
+  { id = 'C_TWO', name = 'two' },
+  { id = 'C_THREE', name = 'three' },
+  { id = 'C_FOUR', name = 'four' },
+}
+local function open_named(index)
+  state.channel_cursor = index
+  state.follow_bottom = true
+  ui.open_channel()
+end
+local function chat_id()
+  return state.current_channel and state.current_channel.id or ''
+end
+local function press(keys)
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'x', false)
+end
+
+open_named(1)
+open_named(2)
+open_named(2)
+ui.jump_chat(-1)
+if chat_id() ~= 'C_ONE' or state.view_mode ~= 'channel' then
+  fail('opening the same chat twice added a jump: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+end
+open_named(2)
+ui.open_threads()
+press('<C-o>')
+wait_until(function()
+  return chat_id() == 'C_ONE' and state.view_mode == 'channel'
+end, 'ctrl-o from the thread list did not open the previous chat: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+
+open_named(2)
+open_named(3)
+press('<C-o>')
+wait_until(function()
+  return chat_id() == 'C_TWO' and state.view_mode == 'channel'
+end, 'ctrl-o did not return to the previous chat: ' .. chat_id())
+ui.jump_chat(-1)
+if chat_id() ~= 'C_ONE' then
+  fail('a second older jump did not reach the first chat: ' .. chat_id())
+end
+press('<C-i>')
+wait_until(function()
+  return chat_id() == 'C_TWO' and state.view_mode == 'channel'
+end, 'ctrl-i did not move to the newer chat: ' .. chat_id())
+open_named(4)
+ui.jump_chat(1)
+if chat_id() ~= 'C_FOUR' or state.view_mode ~= 'channel' then
+  fail('opening a chat kept a discarded newer chat: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+end
+press('2<C-o>')
+wait_until(function()
+  return chat_id() == 'C_ONE' and state.view_mode == 'channel'
+end, 'a count did not walk back through chats: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+
+open_named(1)
+state.selected_message = { type = 'message', user = 'U_ZED', text = 'hello', ts = '10.000' }
+ui.open_thread()
+if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
+  fail('thread did not open for the jump list: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+end
+ui.jump_chat(-1)
+if state.view_mode ~= 'channel' or chat_id() ~= 'C_ONE' then
+  fail('ctrl-o from a thread did not return to its chat: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+end
+ui.jump_chat(1)
+if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
+  fail('ctrl-i did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+end
+ui.go_back()
+if state.view_mode ~= 'channel' or chat_id() ~= 'C_ONE' then
+  fail('n did not leave the thread for its chat: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+end
+ui.jump_chat(1)
+if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
+  fail('ctrl-i after n did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+end
+line('chat_jumps=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
