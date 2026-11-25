@@ -70,8 +70,10 @@ function M.disconnect()
   state.team_id = nil
 end
 
--- Make API request
-function M.api_request(method, params, callback)
+-- Make API request. options.async uses a background curl so a long scan does
+-- not block window movement. Callers that omit it stay synchronous: their
+-- callback runs before this function returns.
+function M.api_request(method, params, callback, options)
   if not state.connected then
     callback(nil, 'Not connected')
     return
@@ -93,7 +95,8 @@ function M.api_request(method, params, callback)
     return
   end
 
-  utils.curl({
+  local transport = (options and options.async) and utils.curl_async or utils.curl
+  transport({
     url = 'https://slack.com/api/' .. method,
     method = 'POST',
     headers = {

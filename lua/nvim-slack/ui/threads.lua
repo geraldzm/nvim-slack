@@ -196,4 +196,21 @@ function M.invalidate()
   end
 end
 
+-- Threads in this channel whose unread fields are still missing. A scan that
+-- was left mid-way uses this to finish probes without fetching history again.
+function M.pending(channel_id)
+  local rows = {}
+  for _, entry in pairs(index) do
+    if entry.channel_id == channel_id
+      and entry.subscribed ~= false
+      and entry.probed_reply ~= entry.latest_reply
+      and entry.thread_ts
+      and entry.thread_ts ~= ''
+    then
+      rows[#rows + 1] = entry
+    end
+  end
+  return rows
+end
+
 return M

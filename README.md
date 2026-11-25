@@ -189,7 +189,7 @@ A shared file is a line under the message, `File: traces.zip  19 MB`. Press Ente
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
-`T` shows one line per unread thread you follow: where it is, how many replies are new, and the start of the thread. The list comes from the recent history of your channels and DMs. Enter opens that thread. `n` returns to the list on the next unread thread, and `n` from the list returns to the channel. `r` looks again. Opening a thread clears it from this list. Slack on the web keeps its own unread mark until you open the thread there.
+`T` shows one line per unread thread you follow: where it is, how many replies are new, and the start of the thread. The list comes from the recent history of your channels and DMs, and it fills in one conversation at a time while you keep moving between panels. Enter opens that thread. `n` returns to the list on the next unread thread, and `n` from the list returns to the channel. `r` looks again. Opening a thread clears it from this list. Slack on the web keeps its own unread mark until you open the thread there.
 
 #### Thread View
 | Key | Action |

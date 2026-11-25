@@ -21,11 +21,7 @@ local function curl_config_body(headers)
   return table.concat(lines, '\n') .. '\n'
 end
 
--- HTTP client. plenary.curl is not used: it places every header on the curl
--- argv as -H, which would expose the Authorization bearer to another local
--- user. Headers are curl config on stdin (-K -) whether or not plenary is
--- installed.
-function M.curl(opts)
+local function curl_command(opts)
   local cmd = { 'curl', '-s', '-w', '\n%{http_code}' }
 
   -- Method
@@ -50,6 +46,15 @@ function M.curl(opts)
 
   -- URL must be last
   table.insert(cmd, opts.url)
+  return cmd, config_body
+end
+
+-- HTTP client. plenary.curl is not used: it places every header on the curl
+-- argv as -H, which would expose the Authorization bearer to another local
+-- user. Headers are curl config on stdin (-K -) whether or not plenary is
+-- installed.
+function M.curl(opts)
+  local cmd, config_body = curl_command(opts)
 
   -- Execute curl synchronously for now. config_body is stdin, not argv.
   local result = vim.fn.system(cmd, config_body)
@@ -78,6 +83,83 @@ function M.curl(opts)
       headers = {},
       error = status_code == 0 and 'Failed to connect' or nil
     })
+  end
+end
+
+-- One async API curl. File downloads do not use this: they stream to disk.
+-- The thread scan is the caller, and it keeps a single request in flight so
+-- the main loop can still move between windows.
+local async_job = nil
+
+function M.curl_async_stop()
+  local job = async_job
+  async_job = nil
+  if type(job) == 'number' and job > 0 then
+    pcall(vim.fn.jobstop, job)
+  end
+end
+
+function M.curl_async(opts)
+  local cmd, config_body = curl_command(opts)
+  local chunks = {}
+  local settled = false
+  local job_id = vim.fn.jobstart(cmd, {
+    stdout_buffered = true,
+    on_stdout = function(_, data)
+      if type(data) ~= 'table' then
+        return
+      end
+      for _, piece in ipairs(data) do
+        chunks[#chunks + 1] = piece
+      end
+    end,
+    on_exit = function(_, code)
+      if settled then
+        return
+      end
+      settled = true
+      if async_job == job_id then
+        async_job = nil
+      end
+      -- Schedule so the last stdout chunk is already in `chunks`. jobstart
+      -- keeps a trailing empty field when the stream ends in a newline; the
+      -- status code is the last non-empty line, not that field.
+      vim.schedule(function()
+        if not opts.callback then
+          return
+        end
+        if code ~= 0 then
+          opts.callback({
+            status = 0,
+            error = 'curl failed with exit code: ' .. code,
+          })
+          return
+        end
+        local text = table.concat(chunks, '\n'):gsub('%s+$', '')
+        local status_code = tonumber(text:match('\n(%d%d%d)%s*$') or text:match('^(%d%d%d)%s*$')) or 0
+        local body = text:gsub('\n%d%d%d%s*$', '')
+        opts.callback({
+          status = status_code,
+          body = body,
+          headers = {},
+          error = status_code == 0 and 'Failed to connect' or nil,
+        })
+      end)
+    end,
+  })
+  if type(job_id) ~= 'number' or job_id <= 0 then
+    if opts.callback then
+      opts.callback({
+        status = 0,
+        error = 'curl failed to start',
+      })
+    end
+    return
+  end
+  async_job = job_id
+  if config_body then
+    vim.fn.chansend(job_id, config_body)
+    vim.fn.chanclose(job_id, 'stdin')
   end
 end
 

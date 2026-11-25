@@ -1623,6 +1623,7 @@ end
 function M.close()
   -- Stop polling first
   M.stop_polling()
+  M.stop_thread_scan()
 
   require('nvim-slack.ui.reactions').close({ shutdown = true })
 
@@ -1679,6 +1680,7 @@ function M.open_thread()
 end
 
 local thread_scanned_at = {}
+local thread_scan_id = 0
 
 local function clip_snippet(text, limit)
   local snippet = vim.trim(display_text(text or ''):gsub('%s+', ' '))
@@ -1689,6 +1691,21 @@ local function clip_snippet(text, limit)
     return vim.fn.strcharpart(snippet, 0, limit - 1) .. '…'
   end
   return snippet
+end
+
+local function thread_list_signature()
+  local threads = require('nvim-slack.ui.threads')
+  local parts = {}
+  for _, entry in ipairs(threads.unread()) do
+    parts[#parts + 1] = table.concat({
+      entry.channel_id or '',
+      entry.thread_ts or '',
+      tostring(threads.unread_count(entry)),
+      entry.latest_reply or '',
+      entry.text or '',
+    }, '\0')
+  end
+  return table.concat(parts, '\n')
 end
 
 function M.render_threads(opts)
@@ -1748,88 +1765,142 @@ function M.render_threads(opts)
   state.buffer_view = 'threads'
   state.buffer_channel_id = nil
   state.buffer_thread_key = nil
+  state.thread_list_signature = thread_list_signature()
   state.rendering = false
   M.update_location_bar()
 
-  if win and vim.api.nvim_win_is_valid(win) then
-    local count = #lines
-    local cursor = opts.cursor
-    if cursor == nil then
-      cursor = vim.api.nvim_win_get_cursor(win)[1]
-    end
-    cursor = math.max(1, math.min(cursor, count))
+  -- A scan paints this buffer while the cursor is in another window. Moving
+  -- it here yanks that window's view back onto the list.
+  if opts.cursor ~= nil and win and vim.api.nvim_win_is_valid(win) then
+    local cursor = math.max(1, math.min(opts.cursor, #lines))
     pcall(vim.api.nvim_win_set_cursor, win, { cursor, 0 })
   end
   M.sync_selected_message()
 end
 
+-- Drop an in-flight scan. A later callback sees the new id and does not paint
+-- over a channel or a thread the user already opened.
+function M.stop_thread_scan()
+  thread_scan_id = thread_scan_id + 1
+  state.thread_scanning = false
+  require('nvim-slack.utils').curl_async_stop()
+end
+
 function M.scan_threads(opts)
   opts = opts or {}
-  if state.thread_scanning then
-    return
-  end
+  M.stop_thread_scan()
+  local id = thread_scan_id
   local threads = require('nvim-slack.ui.threads')
   if opts.force then
     threads.invalidate()
   end
-  local list = {}
+  local channels = {}
   for _, channel in ipairs(state.channels or {}) do
-    list[#list + 1] = channel
+    if channel.id and channel.id ~= '' then
+      channels[#channels + 1] = channel
+    end
   end
   state.thread_scanning = true
-  local index = 0
-  local function consume(channel, messages)
-    local pending = threads.observe_history(channel.id, messages)
-    for _, entry in ipairs(pending) do
-      require('nvim-slack.api.conversations').replies(channel.id, entry.thread_ts, function(replies)
-        if replies and replies[1] then
-          threads.observe_parent(channel.id, replies[1])
-        end
-      end, { limit = 1 })
-    end
-    thread_scanned_at[channel.id] = vim.loop.now()
+  local queue = {}
+  local qpos = 0
+  local channel_index = 0
+
+  local function still_here()
+    return id == thread_scan_id and state.view_mode == 'threads'
   end
-  local function step()
-    if not state.thread_scanning then
+
+  local function paint(final)
+    if not still_here() then
       return
     end
-    index = index + 1
-    local channel = list[index]
+    local signature = thread_list_signature()
+    if signature == state.thread_list_signature then
+      return
+    end
+    -- Keep the rows already on screen until a real result arrives. The empty
+    -- line is drawn when the scan finishes, or when the list is first opened.
+    if signature == '' and not final then
+      return
+    end
+    M.render_threads()
+  end
+
+  local function enqueue(channel_id)
+    for _, entry in ipairs(threads.pending(channel_id)) do
+      queue[#queue + 1] = { channel_id = channel_id, thread_ts = entry.thread_ts }
+    end
+  end
+
+  local function pump()
+    if id ~= thread_scan_id then
+      return
+    end
+    if state.view_mode ~= 'threads' then
+      state.thread_scanning = false
+      return
+    end
+    if qpos < #queue then
+      qpos = qpos + 1
+      local probe = queue[qpos]
+      require('nvim-slack.api.conversations').replies(probe.channel_id, probe.thread_ts, function(replies)
+        if not still_here() then
+          if id == thread_scan_id then
+            state.thread_scanning = false
+          end
+          return
+        end
+        if replies and replies[1] then
+          threads.observe_parent(probe.channel_id, replies[1])
+        end
+        paint(false)
+        vim.schedule(pump)
+      end, { limit = 1, async = true })
+      return
+    end
+
+    channel_index = channel_index + 1
+    local channel = channels[channel_index]
     if not channel then
       state.thread_scanning = false
-      if state.view_mode == 'threads' then
-        M.render_threads()
-      end
+      paint(true)
       return
     end
-    local function done()
-      if state.view_mode == 'threads' then
-        M.render_threads()
-      end
-      vim.schedule(step)
-    end
+
     local seen = thread_scanned_at[channel.id]
     local fresh = seen and (vim.loop.now() - seen) < 60000
-    if fresh and not opts.force then
-      if channel.id == state.loaded_channel_id and state.messages then
-        consume(channel, state.messages)
-      end
-      done()
+    if not opts.force and channel.id == state.loaded_channel_id and state.messages then
+      threads.observe_history(channel.id, state.messages)
+      thread_scanned_at[channel.id] = vim.loop.now()
+      enqueue(channel.id)
+      paint(false)
+      vim.schedule(pump)
       return
     end
-    if not opts.force and channel.id == state.loaded_channel_id and state.messages then
-      consume(channel, state.messages)
-      done()
+    if fresh and not opts.force then
+      enqueue(channel.id)
+      paint(false)
+      vim.schedule(pump)
       return
     end
     require('nvim-slack.api.conversations').history(channel.id, function(messages)
-      if messages then
-        consume(channel, messages)
+      if id ~= thread_scan_id then
+        return
       end
-      done()
-    end, { limit = 100 })
+      if state.view_mode ~= 'threads' then
+        state.thread_scanning = false
+        return
+      end
+      if messages then
+        threads.observe_history(channel.id, messages)
+        thread_scanned_at[channel.id] = vim.loop.now()
+        enqueue(channel.id)
+        paint(false)
+      end
+      vim.schedule(pump)
+    end, { limit = 100, async = true })
   end
-  step()
+
+  pump()
 end
 
 function M.open_threads()
@@ -1850,6 +1921,7 @@ function M.open_threads()
 end
 
 function M.open_listed_thread()
+  M.stop_thread_scan()
   local win = state.messages_win
   if not win or not vim.api.nvim_win_is_valid(win) then
     return
@@ -1955,6 +2027,7 @@ end
 
 -- Leave a thread, or leave the unread-threads list.
 function M.go_back()
+  M.stop_thread_scan()
   if state.view_mode == 'thread' then
     local back_to_threads = state.thread_origin == 'threads'
     state.thread_messages = {}
