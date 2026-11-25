@@ -3190,6 +3190,28 @@ end)()
     fail('dropping one image did not send the other')
   end
 
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><Esc>')
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'hello [Image #1]', 'world' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  seen = call_set()
+  composer_keys('<CR>')
+  sent = new_calls(seen)
+  completes = select_calls(sent, 'files.completeUploadExternal')
+  if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 1 then
+    fail('a multi-line draft did not upload the image')
+  end
+  if form_value(completes[1], 'initial_comment') ~= 'hello\nworld' then
+    fail('a line break around an image was removed: ' .. form_value(completes[1], 'initial_comment'))
+  end
+  if #select_calls(sent, 'chat.postMessage') ~= 0 then
+    fail('a multi-line draft also posted the text alone')
+  end
+  if draft() ~= '' then
+    fail('a sent multi-line draft stayed in the composer')
+  end
+
   state.view_mode = 'thread'
   state.thread_parent = { ts = '4.000', thread_ts = '4.000', user = 'U_ZED', text = 'parent' }
   state.thread_ts = nil
