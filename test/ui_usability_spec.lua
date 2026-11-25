@@ -1027,12 +1027,26 @@ vim.api.nvim_win_set_cursor(state.messages_win, { zip_row, 4 })
 ui.sync_selected_message()
 local download_dir = scratch .. '/downloads'
 vim.fn.mkdir(download_dir, 'p')
+local files_ui = require('nvim-slack.ui.files')
+local function wait_until(pred, what)
+  local ok = vim.wait(4000, pred, 20)
+  if not ok then
+    fail(what)
+  end
+end
+local function saw_bar(name, sample)
+  local log = files_ui.progress_log()
+  if not log:find(name, 1, true) or not log:find(sample, 1, true) or not log:find('[', 1, true) or not log:find('%', 1, true) then
+    fail('download has no cli progress for ' .. name .. ': ' .. log)
+  end
+end
 local seen_files = call_set()
 ui.download_message_file({ dir = download_dir })
+saw_bar('traces.zip', '0 B / 19 MB')
 local saved = download_dir .. '/traces.zip'
-if vim.fn.filereadable(saved) == 0 then
-  fail('traces.zip was not saved')
-end
+wait_until(function()
+  return vim.fn.filereadable(saved) == 1
+end, 'traces.zip was not saved')
 local blob = table.concat(vim.fn.readfile(saved, 'b'), '')
 if blob:sub(1, 2) ~= 'PK' then
   fail('saved file is not the download')
@@ -1074,12 +1088,19 @@ vim.api.nvim_win_set_cursor(state.messages_win, { external_row, 4 })
 ui.sync_selected_message()
 local seen_external = call_set()
 ui.download_message_file({ dir = download_dir })
+if files_ui.progress_log():find('remote.bin', 1, true) then
+  fail('an external file was shown as a download')
+end
 if #new_calls(seen_external) ~= 0 then
   fail('an external file was fetched with the Slack token')
 end
 local id_only = { id = 'F_ONLY', name = 'alone.zip', line = 'File: alone.zip' }
 local seen_info = call_set()
-require('nvim-slack.ui.files').download(id_only, { dir = download_dir })
+files_ui.download(id_only, { dir = download_dir })
+saw_bar('alone.zip', '0 B / 5 B')
+wait_until(function()
+  return vim.fn.filereadable(download_dir .. '/alone.zip') == 1
+end, 'alone.zip was not saved')
 local informed = false
 local downloaded_id = false
 for _, body in ipairs(new_calls(seen_info)) do
@@ -1093,10 +1114,6 @@ end
 if not informed or not downloaded_id then
   fail('a file id was not resolved before download: ' .. table.concat(new_calls(seen_info), '\n---\n'))
 end
-if vim.fn.filereadable(download_dir .. '/alone.zip') == 0 then
-  fail('alone.zip was not saved')
-end
-
 local function hosted(id, name)
   return {
     id = id,
@@ -1132,9 +1149,14 @@ local seen_pick = call_set()
 if not ui.download_files_in_range(row_a, row_b, { dir = picked }) then
   fail('a selection of two file lines found no files')
 end
-if vim.fn.filereadable(picked .. '/a.zip') == 0 or vim.fn.filereadable(picked .. '/b.zip') == 0 then
-  fail('the two selected files were not saved')
+saw_bar('a.zip', '0 B / 10 B')
+saw_bar('b.zip', '0 B / 10 B')
+if files_ui.progress_log():find('c.zip', 1, true) then
+  fail('the file outside the selection was shown as a download')
 end
+wait_until(function()
+  return vim.fn.filereadable(picked .. '/a.zip') == 1 and vim.fn.filereadable(picked .. '/b.zip') == 1
+end, 'the two selected files were not saved')
 if vim.fn.filereadable(picked .. '/c.zip') == 1 then
   fail('the file outside the selection was downloaded')
 end

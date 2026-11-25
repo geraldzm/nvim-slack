@@ -142,9 +142,20 @@ local function safe_name(name)
   return name
 end
 
+-- Paths claimed by a download that has not finished. Two files started in the
+-- same turn must not pick the same destination.
+local reserved = {}
+
+local function path_taken(path)
+  if reserved[path] then
+    return true
+  end
+  return vim.fn.filereadable(path) == 1 or vim.fn.isdirectory(path) == 1
+end
+
 local function unique_path(dir, name)
   local path = dir .. '/' .. name
-  if vim.fn.filereadable(path) == 0 and vim.fn.isdirectory(path) == 0 then
+  if not path_taken(path) then
     return path
   end
   local stem, ext = name:match('^(.*)(%.[^%.]+)$')
@@ -153,7 +164,7 @@ local function unique_path(dir, name)
   end
   for n = 1, 100 do
     local candidate = string.format('%s/%s (%d)%s', dir, stem, n, ext)
-    if vim.fn.filereadable(candidate) == 0 and vim.fn.isdirectory(candidate) == 0 then
+    if not path_taken(candidate) then
       return candidate
     end
   end
@@ -171,56 +182,357 @@ local function looks_like_html(path)
   return head:find('<!doctype html', 1, true) ~= nil or head:find('<html', 1, true) ~= nil
 end
 
+-- CLI progress for the files curling in the background. The line is the
+-- curl bar: a spinner, the name, [#---], the percent, and the bytes.
+local BAR_WIDTH = 20
+local HOLD_MS = 1200
+local transfers = {}
+local painted = {}
+local progress_buf = nil
+local progress_win = nil
+local progress_timer = nil
+
+local function spin_frame()
+  local frames = { '|', '/', '-', '\\' }
+  local tick = math.floor(vim.loop.hrtime() / 80000000)
+  return frames[(tick % #frames) + 1]
+end
+
+local function clip_name(name)
+  name = tostring(name or 'file')
+  if vim.fn.strdisplaywidth(name) <= 36 then
+    return name
+  end
+  return vim.fn.strcharpart(name, 0, 33) .. '...'
+end
+
+local function display_path(path)
+  local home = vim.loop.os_homedir() or vim.env.HOME
+  if home and path:sub(1, #home) == home then
+    return '~' .. path:sub(#home + 1)
+  end
+  return path
+end
+
+local function progress_line(job)
+  local name = clip_name(job.name)
+  if job.status == 'saved' then
+    return string.format('  %s  saved  %s', name, job.where or '')
+  end
+  if job.status == 'failed' then
+    return string.format('  %s  failed  %s', name, job.error or '')
+  end
+  local mark = spin_frame()
+  if job.status == 'resolving' then
+    return string.format('%s %s  resolving', mark, name)
+  end
+  local received = job.received or 0
+  local total = tonumber(job.total)
+  if total and total > 0 then
+    local ratio = math.min(1, received / total)
+    local fill = math.floor(ratio * BAR_WIDTH + 0.5)
+    local bar = string.rep('#', fill) .. string.rep('-', BAR_WIDTH - fill)
+    local pct = math.floor(ratio * 100 + 0.5)
+    return string.format(
+      '%s %s  [%s] %3d%%  %s / %s',
+      mark,
+      name,
+      bar,
+      pct,
+      M.format_bytes(received) or '0 B',
+      M.format_bytes(total)
+    )
+  end
+  local pos = math.floor(vim.loop.hrtime() / 80000000) % BAR_WIDTH
+  local chars = {}
+  for i = 1, BAR_WIDTH do
+    chars[i] = (i == pos + 1) and '#' or '-'
+  end
+  return string.format('%s %s  [%s]  %s', mark, name, table.concat(chars), M.format_bytes(received) or '0 B')
+end
+
+local function messages_window()
+  local suffix = '[Slack Messages]'
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    local ok, buf = pcall(vim.api.nvim_win_get_buf, win)
+    if ok and vim.api.nvim_buf_is_valid(buf) then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name:sub(-#suffix) == suffix then
+        return win
+      end
+    end
+  end
+end
+
+local function stop_timer()
+  local timer = progress_timer
+  progress_timer = nil
+  if not timer then
+    return
+  end
+  timer:stop()
+  if not timer:is_closing() then
+    timer:close()
+  end
+end
+
+local function close_progress()
+  stop_timer()
+  if progress_buf and vim.api.nvim_buf_is_valid(progress_buf) then
+    pcall(vim.api.nvim_buf_delete, progress_buf, { force = true })
+  end
+  progress_buf = nil
+  progress_win = nil
+end
+
+local paint
+
+local function ensure_timer()
+  if progress_timer then
+    return
+  end
+  progress_timer = vim.loop.new_timer()
+  progress_timer:start(80, 80, vim.schedule_wrap(function()
+    if progress_timer then
+      paint()
+    end
+  end))
+end
+
+local function place_progress(line_count, width)
+  if not progress_buf or not vim.api.nvim_buf_is_valid(progress_buf) then
+    progress_buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_option_value('buftype', 'nofile', { buf = progress_buf })
+    vim.api.nvim_set_option_value('bufhidden', 'hide', { buf = progress_buf })
+    vim.api.nvim_set_option_value('swapfile', false, { buf = progress_buf })
+  end
+  local host = messages_window()
+  local opts
+  if host then
+    local host_height = vim.api.nvim_win_get_height(host)
+    line_count = math.min(line_count, math.max(1, host_height))
+    width = math.min(width, math.max(24, vim.api.nvim_win_get_width(host) - 2))
+    opts = {
+      relative = 'win',
+      win = host,
+      anchor = 'SW',
+      row = host_height,
+      col = 0,
+      width = width,
+      height = line_count,
+      focusable = false,
+      style = 'minimal',
+      border = 'none',
+      noautocmd = true,
+      zindex = 40,
+    }
+  else
+    width = math.min(width, math.max(24, vim.o.columns - 2))
+    opts = {
+      relative = 'editor',
+      anchor = 'SW',
+      row = math.max(line_count, vim.o.lines - 2),
+      col = 0,
+      width = width,
+      height = line_count,
+      focusable = false,
+      style = 'minimal',
+      border = 'none',
+      noautocmd = true,
+      zindex = 40,
+    }
+  end
+  if progress_win and vim.api.nvim_win_is_valid(progress_win) then
+    vim.api.nvim_win_set_config(progress_win, opts)
+  else
+    progress_win = vim.api.nvim_open_win(progress_buf, false, opts)
+    vim.api.nvim_set_option_value('wrap', false, { win = progress_win })
+    vim.api.nvim_set_option_value('winhl', 'Normal:SlackBody', { win = progress_win })
+  end
+  if #vim.api.nvim_list_uis() > 0 then
+    vim.cmd('redraw')
+  end
+end
+
+function paint()
+  local now = vim.loop.now()
+  local kept = {}
+  for _, job in ipairs(transfers) do
+    if not (job.done_at and now - job.done_at > HOLD_MS) then
+      kept[#kept + 1] = job
+    end
+  end
+  transfers = kept
+  if #transfers == 0 then
+    close_progress()
+    return
+  end
+  local lines = {}
+  local width = 24
+  for _, job in ipairs(transfers) do
+    if job.status == 'running' and job.part then
+      local stat = vim.loop.fs_stat(job.part)
+      if stat and stat.size then
+        job.received = stat.size
+      end
+    end
+    local line = progress_line(job)
+    lines[#lines + 1] = line
+    width = math.max(width, vim.fn.strdisplaywidth(line))
+    painted[#painted + 1] = line
+    if #painted > 200 then
+      table.remove(painted, 1)
+    end
+  end
+  place_progress(#lines, width)
+  vim.api.nvim_set_option_value('modifiable', true, { buf = progress_buf })
+  vim.api.nvim_buf_set_lines(progress_buf, 0, -1, false, lines)
+  vim.api.nvim_set_option_value('modifiable', false, { buf = progress_buf })
+  ensure_timer()
+end
+
+function M.progress_text()
+  if not progress_buf or not vim.api.nvim_buf_is_valid(progress_buf) then
+    return ''
+  end
+  return table.concat(vim.api.nvim_buf_get_lines(progress_buf, 0, -1, false), '\n')
+end
+
+function M.progress_log()
+  return table.concat(painted, '\n')
+end
+
+local function settle(job, ok, err)
+  if job.settled then
+    return
+  end
+  job.settled = true
+  reserved[job.path] = nil
+  if not ok then
+    os.remove(job.part)
+    job.status = 'failed'
+    job.error = err or 'failed'
+    job.done_at = vim.loop.now()
+    vim.notify('Failed to download ' .. job.name .. ': ' .. job.error, vim.log.levels.ERROR)
+    paint()
+    return
+  end
+  local renamed, rename_err = os.rename(job.part, job.path)
+  if not renamed then
+    os.remove(job.part)
+    job.status = 'failed'
+    job.error = tostring(rename_err)
+    job.done_at = vim.loop.now()
+    vim.notify('Failed to save ' .. job.name .. ': ' .. job.error, vim.log.levels.ERROR)
+    paint()
+    return
+  end
+  job.status = 'saved'
+  job.done_at = vim.loop.now()
+  paint()
+end
+
 -- The bearer stays in curl's stdin config. -L does not forward Authorization
 -- to the host Slack redirects to, and --location-trusted must not be added.
-local function curl_to_file(url, path)
+-- The job is async so the progress line can move while the bytes arrive.
+local function begin_curl(job, url)
+  job.status = 'running'
+  paint()
   local token = require('nvim-slack.config').get_token()
   if not token or token == '' then
-    return nil, 'No Slack token configured'
+    settle(job, nil, 'No Slack token configured')
+    return
   end
   local header = require('nvim-slack.utils').curl_config_header('Authorization', 'Bearer ' .. token)
   local cmd = {
     'curl', '-sS', '-L', '--max-redirs', '5', '--max-time', '120',
-    '-o', path, '-w', '%{http_code}', '-K', '-', url,
+    '-o', job.part, '-w', '%{http_code}', '-K', '-', url,
   }
-  local result = vim.fn.system(cmd, header .. '\n')
-  if vim.v.shell_error ~= 0 then
-    return nil, 'curl failed'
+  local out = {}
+  local job_id = vim.fn.jobstart(cmd, {
+    on_stdout = function(_, data)
+      if not data then
+        return
+      end
+      for _, piece in ipairs(data) do
+        table.insert(out, piece)
+      end
+    end,
+    on_exit = function(_, code)
+      vim.schedule(function()
+        if job.settled then
+          return
+        end
+        local text = table.concat(out, '\n')
+        local http = tonumber(text:match('(%d%d%d)%s*$')) or 0
+        if code ~= 0 then
+          settle(job, nil, 'curl failed')
+          return
+        end
+        if http ~= 200 then
+          settle(job, nil, 'HTTP ' .. http)
+          return
+        end
+        if vim.fn.filereadable(job.part) == 0 then
+          settle(job, nil, 'Slack returned no file')
+          return
+        end
+        if looks_like_html(job.part) then
+          settle(job, nil, 'Slack did not return the file. The token needs the files:read scope')
+          return
+        end
+        settle(job, true)
+      end)
+    end,
+  })
+  if type(job_id) ~= 'number' or job_id <= 0 then
+    settle(job, nil, 'curl failed')
+    return
   end
-  local code = tonumber(tostring(result):match('(%d%d%d)%s*$')) or 0
-  if code ~= 200 then
-    return nil, 'HTTP ' .. code
-  end
-  if vim.fn.filereadable(path) == 0 then
-    return nil, 'Slack returned no file'
-  end
-  if looks_like_html(path) then
-    return nil, 'Slack did not return the file. The token needs the files:read scope'
-  end
-  return true
+  vim.fn.chansend(job_id, header .. '\n')
+  vim.fn.chanclose(job_id, 'stdin')
 end
 
-local function save_download(file, url, opts)
+local function track(file, opts)
   local dir = opts and opts.dir or download_dir()
   if vim.fn.isdirectory(dir) == 0 then
     vim.notify('Download folder does not exist: ' .. dir, vim.log.levels.ERROR)
-    return
+    return nil
   end
   local path = unique_path(dir, safe_name(file.name))
-  local part = path .. '.part'
-  local ok, err = curl_to_file(url, part)
-  if not ok then
-    os.remove(part)
-    vim.notify('Failed to download ' .. file.name .. ': ' .. err, vim.log.levels.ERROR)
+  reserved[path] = true
+  local job = {
+    name = file.name or 'file',
+    total = tonumber(file.size),
+    part = path .. '.part',
+    path = path,
+    where = display_path(path),
+    status = 'running',
+    received = 0,
+  }
+  transfers[#transfers + 1] = job
+  return job
+end
+
+local function save_download(file, url, opts)
+  local job = track(file, opts)
+  if not job then
     return
   end
-  local renamed, rename_err = os.rename(part, path)
-  if not renamed then
-    os.remove(part)
-    vim.notify('Failed to save ' .. file.name .. ': ' .. tostring(rename_err), vim.log.levels.ERROR)
+  begin_curl(job, url)
+end
+
+local function fail_job(job, message)
+  if job.settled then
     return
   end
-  vim.notify('Saved ' .. path, vim.log.levels.INFO)
+  job.settled = true
+  reserved[job.path] = nil
+  job.status = 'failed'
+  job.error = message
+  job.done_at = vim.loop.now()
+  vim.notify(message, vim.log.levels.ERROR)
+  paint()
 end
 
 function M.download(file, opts)
@@ -243,22 +555,38 @@ function M.download(file, opts)
     vim.notify('No Slack download link for ' .. file.name, vim.log.levels.WARN)
     return
   end
+  local job = track(file, opts)
+  if not job then
+    return
+  end
+  job.status = 'resolving'
+  paint()
   require('nvim-slack.api.files').info(file.id, function(info, error)
+    if job.settled then
+      return
+    end
     if not info then
-      vim.notify('Failed to fetch file: ' .. tostring(error), vim.log.levels.ERROR)
+      fail_job(job, 'Failed to fetch file: ' .. tostring(error))
       return
     end
     local fetched = M.list({ files = { info } })[1]
-    if not fetched then
-      vim.notify('No Slack download link for ' .. file.name, vim.log.levels.WARN)
-      return
-    end
-    local fetched_url = M.hosted_url(fetched)
+    local fetched_url = fetched and M.hosted_url(fetched)
     if not fetched_url then
-      vim.notify('No Slack download link for ' .. fetched.name, vim.log.levels.WARN)
+      fail_job(job, 'No Slack download link for ' .. (fetched and fetched.name or file.name))
       return
     end
-    save_download(fetched, fetched_url, opts)
+    if fetched.name and fetched.name ~= job.name then
+      reserved[job.path] = nil
+      local dir = opts and opts.dir or download_dir()
+      local path = unique_path(dir, safe_name(fetched.name))
+      reserved[path] = true
+      job.name = fetched.name
+      job.path = path
+      job.part = path .. '.part'
+      job.where = display_path(path)
+    end
+    job.total = tonumber(fetched.size) or job.total
+    begin_curl(job, fetched_url)
   end)
 end
 
