@@ -159,10 +159,11 @@ The direction is relative to the window you are in. From the chat, left moves to
 | Key | Action |
 |-----|--------|
 | `<Enter>` or `l` | Open the channel on the cursor line |
+| `T` | List unread threads |
 | `r` | Refresh channel list |
 | `q` | Close Slack |
 
-The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. The channel list, the chat, and the composer show relative line numbers.
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` lists unread threads in that pane. The channel list, the chat, and the composer show relative line numbers.
 
 #### Messages View (right pane)
 | Key | Action |
@@ -170,7 +171,8 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `j` | Move down one line |
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
-| `n` | Leave a thread and return to the channel |
+| `T` | List threads you follow that still have new replies |
+| `n` | Leave a thread and return to the channel. From the thread list, return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
 | `:e` | Reload this chat from Slack |
@@ -187,12 +189,14 @@ A shared file is a line under the message, `File: traces.zip  19 MB`. Press Ente
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
+`T` shows one line per unread thread: where it is, how many replies are new, and the start of the thread. Enter opens that thread. `n` returns to the list on the next unread thread, and `n` from the list returns to the channel. Opening a thread clears it from this list. Slack on the web keeps its own unread mark until you open the thread there.
+
 #### Thread View
 | Key | Action |
 |-----|--------|
 | `j`/`k` | Move down or up one line |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
-| `n` | Go back to channel view |
+| `n` | Go back. From a thread opened in the unread list, return to the next unread thread |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |

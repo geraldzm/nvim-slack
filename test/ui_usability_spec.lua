@@ -55,6 +55,18 @@ if "users.list" in text_argv:
     body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
 elif "files.info" in text_argv:
     body = '{"ok":true,"file":{"id":"F_ONLY","name":"alone.zip","size":5,"mode":"hosted","is_external":false,"url_private_download":"https://files.slack.com/files-pri/T1-F_ONLY/download/alone.zip"}}'
+elif "conversations.replies" in text_argv and "C_UNREAD" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_SELF","text":"the lab notes are in the bundle","ts":"1700000000.000100","thread_ts":"1700000000.000100","reply_count":2,"latest_reply":"1700000005.000100","subscribed":true,"last_read":"1700000001.000100","unread_count":2}]}'
+elif "conversations.history" in text_argv and "C_UNREAD" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_SELF","text":"the lab notes are in the bundle","ts":"1700000000.000100","thread_ts":"1700000000.000100","reply_count":2,"latest_reply":"1700000005.000100"}]}'
+elif "conversations.replies" in text_argv and "C_OLDER" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"earlier question","ts":"1690000000.000100","thread_ts":"1690000000.000100","reply_count":1,"latest_reply":"1690000000.000200","subscribed":true,"last_read":"1690000000.000100","unread_count":1}]}'
+elif "conversations.history" in text_argv and "C_OLDER" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"earlier question","ts":"1690000000.000100","thread_ts":"1690000000.000100","reply_count":1,"latest_reply":"1690000000.000200"}]}'
+elif "conversations.replies" in text_argv and "C_QUIET" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100","subscribed":false,"last_read":"1600000009.000100","unread_count":0}]}'
+elif "conversations.history" in text_argv and "C_QUIET" in text_argv:
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100"}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -1172,6 +1184,69 @@ if ui.download_files_in_range(text_row, text_row, { dir = picked }) then
   fail('a text line was treated as a file')
 end
 line('file_download=true')
+
+vim.api.nvim_set_current_win(state.messages_win)
+local threads_key = vim.fn.maparg('T', 'n', false, true)
+if threads_key.buffer ~= 1 then
+  fail('T does not list unread threads')
+end
+state.channels = {
+  { id = 'C_OLDER', name = 'older' },
+  { id = 'C_UNREAD', name = 'alpha' },
+  { id = 'C_QUIET', name = 'quiet' },
+}
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.view_mode = 'channel'
+state.message_records = {}
+local seen_threads = call_set()
+ui.open_threads()
+if not vim.wait(4000, function()
+  return state.thread_scanning == false
+end, 20) then
+  fail('unread thread scan did not finish')
+end
+local thread_lines = chat_lines()
+local thread_text = table.concat(thread_lines, '\n')
+if not thread_lines[1] or not thread_lines[1]:find('#alpha', 1, true) or not thread_lines[1]:find('2 new', 1, true) or not thread_lines[1]:find('the lab notes are in the bundle', 1, true) then
+  fail('newest unread thread is not first: ' .. thread_text)
+end
+if not thread_lines[2] or not thread_lines[2]:find('#older', 1, true) or not thread_lines[2]:find('1 new', 1, true) or not thread_lines[2]:find('earlier question', 1, true) then
+  fail('older unread thread is missing: ' .. thread_text)
+end
+if thread_text:find('old thread', 1, true) or thread_text:find('#quiet', 1, true) then
+  fail('a thread you do not follow was listed: ' .. thread_text)
+end
+local probed = table.concat(new_calls(seen_threads), '\n')
+if not probed:find('conversations.replies', 1, true) or not probed:find('C_UNREAD', 1, true) then
+  fail('an unread thread was not looked up: ' .. probed)
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
+ui.open_listed_thread()
+if state.view_mode ~= 'thread' then
+  fail('enter on an unread thread did not open it')
+end
+local opened = table.concat(chat_lines(), '\n')
+if not opened:find('the lab notes are in the bundle', 1, true) then
+  fail('opened thread did not show the message: ' .. opened)
+end
+ui.go_back()
+if state.view_mode ~= 'threads' then
+  fail('n did not return to the unread threads')
+end
+local after_one = table.concat(chat_lines(), '\n')
+if after_one:find('the lab notes are in the bundle', 1, true) or not after_one:find('earlier question', 1, true) then
+  fail('the opened thread stayed in the list: ' .. after_one)
+end
+ui.open_listed_thread()
+ui.go_back()
+if table.concat(chat_lines(), '\n'):find('No unread threads', 1, true) == nil then
+  fail('the list was not empty after the last thread: ' .. table.concat(chat_lines(), '\n'))
+end
+ui.go_back()
+if state.view_mode ~= 'channel' then
+  fail('n on the thread list did not return to the channel')
+end
+line('unread_threads=true')
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
