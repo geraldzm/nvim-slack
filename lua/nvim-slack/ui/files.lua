@@ -474,15 +474,17 @@ function paint()
   local now = vim.loop.now()
   local kept = {}
   for _, job in ipairs(transfers) do
-    if not (job.done_at and now - job.done_at > HOLD_MS) then
+    if job.quiet then
+      -- A preview copy is not a download. Drop it as soon as it finishes
+      -- so the bar never says it was saved.
+      if not job.done_at then
+        kept[#kept + 1] = job
+      end
+    elseif not (job.done_at and now - job.done_at > HOLD_MS) then
       kept[#kept + 1] = job
     end
   end
   transfers = kept
-  if #transfers == 0 then
-    close_progress()
-    return
-  end
   local lines = {}
   local width = 24
   for _, job in ipairs(transfers) do
@@ -492,13 +494,19 @@ function paint()
         job.received = stat.size
       end
     end
-    local line = progress_line(job)
-    lines[#lines + 1] = line
-    width = math.max(width, vim.fn.strdisplaywidth(line))
-    painted[#painted + 1] = line
-    if #painted > 200 then
-      table.remove(painted, 1)
+    if not job.quiet then
+      local line = progress_line(job)
+      lines[#lines + 1] = line
+      width = math.max(width, vim.fn.strdisplaywidth(line))
+      painted[#painted + 1] = line
+      if #painted > 200 then
+        table.remove(painted, 1)
+      end
     end
+  end
+  if #lines == 0 then
+    close_progress()
+    return
   end
   place_progress(#lines, width)
   vim.api.nvim_set_option_value('modifiable', true, { buf = progress_buf })
@@ -620,15 +628,23 @@ local function begin_curl(job, url)
 end
 
 local function track(file, opts)
-  local dir = opts and opts.dir or download_dir()
-  if vim.fn.isdirectory(dir) == 0 then
-    vim.notify('Download folder does not exist: ' .. dir, vim.log.levels.ERROR)
-    if opts and opts.on_done then
-      pcall(opts.on_done, nil)
+  local path = opts and type(opts.path) == 'string' and opts.path or nil
+  if not path then
+    local dir = opts and opts.dir or download_dir()
+    if vim.fn.isdirectory(dir) == 0 then
+      vim.notify('Download folder does not exist: ' .. dir, vim.log.levels.ERROR)
+      if opts and opts.on_done then
+        pcall(opts.on_done, nil)
+      end
+      return nil
     end
-    return nil
+    path = unique_path(dir, safe_name(file.name))
+  else
+    local parent = vim.fn.fnamemodify(path, ':h')
+    if vim.fn.isdirectory(parent) == 0 then
+      vim.fn.mkdir(parent, 'p')
+    end
   end
-  local path = unique_path(dir, safe_name(file.name))
   reserved[path] = true
   local job = {
     name = file.name or 'file',
@@ -638,6 +654,7 @@ local function track(file, opts)
     where = display_path(path),
     status = 'running',
     received = 0,
+    quiet = opts and opts.quiet == true or false,
     on_done = opts and opts.on_done,
   }
   transfers[#transfers + 1] = job
@@ -666,15 +683,96 @@ local function fail_job(job, message)
   report_done(job, nil)
 end
 
+local function finish_download(opts, path)
+  if opts and opts.on_done then
+    pcall(opts.on_done, path)
+  end
+end
+
+-- Preview bytes live here, one directory per Slack file id. Enter does not
+-- write this tree. A copy is reused only when it is a non-empty file.
+local PREVIEW_ROOT = '/tmp/nvim-slack-preview'
+local preview_waiters = {}
+
+local function safe_id(id)
+  if type(id) ~= 'string' or id == '' then
+    return nil
+  end
+  local clean = id:gsub('[^%w_%-]', '_')
+  if clean == '' then
+    return nil
+  end
+  return clean
+end
+
+function M.preview_path(file)
+  local id = safe_id(file and file.id)
+  if not id then
+    return nil
+  end
+  return PREVIEW_ROOT .. '/' .. id .. '/' .. safe_name(file.name or id)
+end
+
+local function copy_ready(path)
+  if not path or vim.fn.filereadable(path) ~= 1 then
+    return false
+  end
+  local stat = vim.loop.fs_stat(path)
+  return stat and stat.type == 'file' and (stat.size or 0) > 0
+end
+
+-- Fetch a hosted file into /tmp so it can be shown. The same id reuses the
+-- copy, and a second request while that fetch is running waits for it.
+function M.ensure_preview(file, on_done)
+  on_done = on_done or function() end
+  local path = M.preview_path(file)
+  if not path then
+    path = PREVIEW_ROOT .. '/no-id/' .. safe_name(file and file.name or 'preview')
+  elseif copy_ready(path) then
+    pcall(on_done, path)
+    return
+  end
+  local key = safe_id(file and file.id)
+  if key and preview_waiters[key] then
+    preview_waiters[key][#preview_waiters[key] + 1] = on_done
+    return
+  end
+  if key then
+    preview_waiters[key] = { on_done }
+  end
+  -- An empty or unreadable leftover must not keep the old bytes.
+  if not copy_ready(path) then
+    os.remove(path)
+  end
+  local function finish(saved)
+    if not key then
+      pcall(on_done, saved)
+      return
+    end
+    local waiters = preview_waiters[key] or {}
+    preview_waiters[key] = nil
+    for _, cb in ipairs(waiters) do
+      pcall(cb, saved)
+    end
+  end
+  M.download(file, {
+    path = path,
+    quiet = true,
+    on_done = finish,
+  })
+end
+
 function M.download(file, opts)
   if not file then
     vim.notify('This message has no file', vim.log.levels.WARN)
+    finish_download(opts, nil)
     return
   end
   if file.external then
     local link = nonempty(file.permalink) or nonempty(file.url_private) or file.name
     link = tostring(link):gsub('%?.*', '')
     vim.notify('External file, not downloaded: ' .. link, vim.log.levels.WARN)
+    finish_download(opts, nil)
     return
   end
   local url = M.hosted_url(file)
@@ -684,6 +782,7 @@ function M.download(file, opts)
   end
   if not file.id then
     vim.notify('No Slack download link for ' .. file.name, vim.log.levels.WARN)
+    finish_download(opts, nil)
     return
   end
   local job = track(file, opts)
@@ -706,7 +805,7 @@ function M.download(file, opts)
       fail_job(job, 'No Slack download link for ' .. (fetched and fetched.name or file.name))
       return
     end
-    if fetched.name and fetched.name ~= job.name then
+    if fetched.name and fetched.name ~= job.name and not (opts and opts.path) then
       reserved[job.path] = nil
       local dir = opts and opts.dir or download_dir()
       local path = unique_path(dir, safe_name(fetched.name))
@@ -715,6 +814,8 @@ function M.download(file, opts)
       job.path = path
       job.part = path .. '.part'
       job.where = display_path(path)
+    elseif fetched.name then
+      job.name = fetched.name
     end
     job.total = tonumber(fetched.size) or job.total
     begin_curl(job, fetched_url)

@@ -37,15 +37,24 @@ vim.fn.mkdir(call_dir, 'p')
 local stub = stub_dir .. '/curl'
 local stub_src = [[
 #!/usr/bin/python3
-import json, os, sys, urllib.parse
+import json, os, sys, time, urllib.parse
 call_dir = os.environ["NVIM_SLACK_CURL_CALLS"]
 os.makedirs(call_dir, exist_ok=True)
-n = len(os.listdir(call_dir))
 argv = open("/proc/self/cmdline", "rb").read().split(b"\0")
 stdin = sys.stdin.buffer.read()
 text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
 text_stdin = stdin.decode("utf-8", "replace")
-open(os.path.join(call_dir, "call-%d.txt" % n), "w").write("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\n")
+# Two downloads can start together. A shared counter would drop one of them.
+body = ("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\n").encode("utf-8", "replace")
+for seq in range(1000):
+    path = os.path.join(call_dir, "call-%d-%d-%d.txt" % (os.getpid(), time.time_ns(), seq))
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        continue
+    os.write(fd, body)
+    os.close(fd)
+    break
 args = [a.decode("utf-8", "replace") for a in argv if a]
 for i, arg in enumerate(args):
     if arg == "-o" and i + 1 < len(args):
@@ -1359,16 +1368,23 @@ if files_ui.preview_filetype('paper.latex') ~= 'latex' or files_ui.preview_filet
   fail('document filetype was not one snacks can scan')
 end
 
-local preview_dir = scratch .. '/preview'
-vim.fn.mkdir(preview_dir, 'p')
-local real_download = files_ui.download
-files_ui.download = function(file, opts)
-  opts = opts or {}
-  if not opts.dir then
-    opts.dir = preview_dir
+local function user_save_dir()
+  local home = vim.loop.os_homedir() or vim.env.HOME or ''
+  if home ~= '' and vim.fn.isdirectory(home .. '/Downloads') == 1 then
+    return home .. '/Downloads'
   end
-  return real_download(file, opts)
+  return vim.fn.getcwd()
 end
+local function names_in(dir)
+  local set = {}
+  if vim.fn.isdirectory(dir) == 1 then
+    for _, name in ipairs(vim.fn.readdir(dir)) do
+      set[name] = true
+    end
+  end
+  return set
+end
+local save_dir = user_save_dir()
 local function close_floats()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if win ~= state.messages_win and win ~= state.channels_win and win ~= state.input_win then
@@ -1415,6 +1431,13 @@ state.messages = {
       hosted('F_LATEX', 'paper.latex'),
       hosted('F_ZIP2', 'bundle.zip'),
       {
+        name = 'noid.png',
+        size = 10,
+        mode = 'hosted',
+        is_external = false,
+        url_private_download = 'https://files.slack.com/files-pri/T1-NOID/download/noid.png',
+      },
+      {
         id = 'F_EXTIMG',
         name = 'outside.png',
         mode = 'external',
@@ -1440,15 +1463,31 @@ if preview_key.buffer ~= 1 or type(preview_key.callback) ~= 'function' then
   fail('K is not the preview key on the message buffer')
 end
 local seen_enter = call_set()
+local before_enter = names_in(save_dir)
 press('<CR>')
-local shot_saved = preview_dir .. '/shot.png'
+local shot_saved
 wait_until(function()
-  return vim.fn.filereadable(shot_saved) == 1
-end, 'enter did not download shot.png')
+  for name, _ in pairs(names_in(save_dir)) do
+    if not before_enter[name] and name:find('shot', 1, true) and not name:find('.part', 1, true) then
+      local full = save_dir .. '/' .. name
+      if vim.fn.filereadable(full) == 1 then
+        shot_saved = full
+        return true
+      end
+    end
+  end
+end, 'enter did not save shot.png into the download folder')
+if shot_saved:find('/tmp/', 1, true) then
+  fail('enter saved the temporary preview copy: ' .. shot_saved)
+end
+if vim.fn.fnamemodify(shot_saved, ':h') ~= save_dir then
+  fail('enter did not save into the download folder: ' .. shot_saved)
+end
 local shot_blob = table.concat(vim.fn.readfile(shot_saved, 'b'), '')
 if shot_blob:sub(1, 2) ~= 'PK' then
   fail('enter saved something other than the hosted file')
 end
+os.remove(shot_saved)
 local enter_bodies = new_calls(seen_enter)
 local enter_fetched = false
 for _, body in ipairs(enter_bodies) do
@@ -1473,9 +1512,11 @@ end
 local caption_row = line_with('caption here')
 vim.api.nvim_win_set_cursor(state.messages_win, { caption_row, 4 })
 ui.sync_selected_message()
-if ui.download_message_file({ dir = preview_dir }) then
+if ui.download_message_file({ dir = download_dir }) then
   fail('enter on message text treated it as a file')
 end
+local saved_names = names_in(save_dir)
+local cwd_names = names_in(vim.fn.getcwd())
 
 local snacks_root = scratch .. '/snacks-rtp'
 vim.fn.mkdir(snacks_root .. '/lua/snacks', 'p')
@@ -1504,7 +1545,19 @@ local snacks = require('snacks')
 if files_ui.image_module() ~= snacks.image then
   fail('preview did not use the installed snacks image module')
 end
-local function preview_named(line_fragment, name, expect_kind)
+local function fetch_count(seen, fragment)
+  local n = 0
+  for _, body in ipairs(new_calls(seen)) do
+    if body:find(fragment, 1, true) then
+      n = n + 1
+    end
+  end
+  return n
+end
+local function preview_named(line_fragment, name, id, expect_kind)
+  if id then
+    vim.fn.delete('/tmp/nvim-slack-preview/' .. id, 'rf')
+  end
   close_floats()
   local row = line_with(line_fragment)
   if not row then
@@ -1514,23 +1567,43 @@ local function preview_named(line_fragment, name, expect_kind)
   vim.api.nvim_win_set_cursor(state.messages_win, { row, 4 })
   local before = #snacks.image.shown
   local seen = call_set()
+  local log_before = files_ui.progress_log()
   press('K')
   wait_until(function()
     return #snacks.image.shown > before
   end, 'K did not open ' .. name)
   local item = snacks.image.shown[#snacks.image.shown]
-  local stem, ext = name:match('^(.*)(%.[^%.]+)$')
-  if item.kind ~= expect_kind or not item.src:find(preview_dir, 1, true) or not item.src:find(stem, 1, true) or not item.src:find(ext, 1, true) then
+  if item.kind ~= expect_kind or not item.src:find('/tmp/', 1, true) or not item.src:find(name, 1, true) then
     fail('K handed snacks the wrong file for ' .. name .. ': ' .. vim.inspect(item))
   end
-  if vim.fn.filereadable(item.src) ~= 1 then
-    fail('K did not download ' .. name)
+  if id and not item.src:find(id, 1, true) then
+    fail('preview path has no slack file id: ' .. item.src)
+  end
+  if item.src:sub(1, #save_dir) == save_dir or item.src:sub(1, #vim.fn.getcwd()) == vim.fn.getcwd() then
+    fail('preview was written outside /tmp: ' .. item.src)
+  end
+  local stat = vim.loop.fs_stat(item.src)
+  if not stat or stat.size <= 0 or vim.fn.filereadable(item.src) ~= 1 then
+    fail('K did not leave a readable copy of ' .. name)
+  end
+  local seen_lines = {}
+  for row in log_before:gmatch('[^\n]+') do
+    seen_lines[row] = true
+  end
+  local fresh = {}
+  for row in files_ui.progress_log():gmatch('[^\n]+') do
+    if not seen_lines[row] then
+      fresh[#fresh + 1] = row
+    end
+  end
+  if #fresh > 0 then
+    fail('preview was reported as a download: ' .. table.concat(fresh, ' | '))
   end
   local fetched = false
   for _, body in ipairs(new_calls(seen)) do
     local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
     local stdin = body:match('STDIN\n(.*)') or ''
-    if argv:find(name, 1, true) or argv:find(stem, 1, true) then
+    if argv:find(name, 1, true) then
       fetched = true
       if argv:find(dummy, 1, true) then
         fail('preview fetch put the bearer on curl argv')
@@ -1543,9 +1616,31 @@ local function preview_named(line_fragment, name, expect_kind)
   if not fetched then
     fail('K did not fetch ' .. name)
   end
+  if fetch_count(seen, name) ~= 1 then
+    fail('K fetched ' .. name .. ' more than once')
+  end
   return item
 end
-preview_named('File: shot.png', 'shot.png', 'image')
+local function preview_again(name, src)
+  local row = line_with('File: ' .. name)
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_win_set_cursor(state.messages_win, { row, 4 })
+  local before = #snacks.image.shown
+  local seen = call_set()
+  press('K')
+  wait_until(function()
+    return #snacks.image.shown > before
+  end, 'cached K did not open ' .. name)
+  local item = snacks.image.shown[#snacks.image.shown]
+  if item.src ~= src then
+    fail('cached K changed the path for ' .. name .. ': ' .. tostring(item.src))
+  end
+  if fetch_count(seen, name) ~= 0 then
+    fail('cached K fetched ' .. name .. ' again')
+  end
+end
+local shot = preview_named('File: shot.png', 'shot.png', 'F_PNG', 'image')
+preview_again('shot.png', shot.src)
 local preview, preview_buf
 for _, win in ipairs(vim.api.nvim_list_wins()) do
   if vim.api.nvim_win_is_valid(win) then
@@ -1572,10 +1667,90 @@ vim.api.nvim_feedkeys(typed, 'x', false)
 if vim.api.nvim_win_is_valid(preview) then
   fail('Escape left the image preview open')
 end
-preview_named('File: clip.mp4', 'clip.mp4', 'image')
-preview_named('File: paper.pdf', 'paper.pdf', 'image')
-preview_named('File: notes.md', 'notes.md', 'document')
-preview_named('File: paper.latex', 'paper.latex', 'document')
+
+os.remove(shot.src)
+local removed_seen = call_set()
+local removed_before = #snacks.image.shown
+vim.api.nvim_set_current_win(state.messages_win)
+vim.api.nvim_win_set_cursor(state.messages_win, { shot_row, 4 })
+press('K')
+wait_until(function()
+  return #snacks.image.shown > removed_before
+end, 'K did not fetch a missing preview')
+if snacks.image.shown[#snacks.image.shown].src ~= shot.src then
+  fail('a missing copy was saved somewhere else')
+end
+if fetch_count(removed_seen, 'shot.png') ~= 1 then
+  fail('a missing copy was fetched ' .. fetch_count(removed_seen, 'shot.png') .. ' times')
+end
+preview_again('shot.png', shot.src)
+
+local empty = io.open(shot.src, 'w')
+if not empty then
+  fail('could not empty the preview copy')
+end
+empty:close()
+local empty_seen = call_set()
+local empty_before = #snacks.image.shown
+press('K')
+wait_until(function()
+  return #snacks.image.shown > empty_before
+end, 'K did not fetch an empty preview')
+local emptied = vim.loop.fs_stat(shot.src)
+if not emptied or emptied.size <= 0 then
+  fail('an empty preview was not replaced')
+end
+if snacks.image.shown[#snacks.image.shown].src ~= shot.src then
+  fail('an empty copy was saved somewhere else')
+end
+if fetch_count(empty_seen, 'shot.png') ~= 1 then
+  fail('an empty copy was fetched ' .. fetch_count(empty_seen, 'shot.png') .. ' times')
+end
+preview_again('shot.png', shot.src)
+
+vim.fn.setfperm(shot.src, '---------')
+local unread_seen = call_set()
+local unread_before = #snacks.image.shown
+press('K')
+wait_until(function()
+  return #snacks.image.shown > unread_before
+end, 'K did not fetch an unreadable preview')
+if vim.fn.filereadable(shot.src) ~= 1 or snacks.image.shown[#snacks.image.shown].src ~= shot.src then
+  pcall(vim.fn.setfperm, shot.src, 'rw-r--r--')
+  os.remove(shot.src)
+  fail('an unreadable copy was not replaced: ' .. tostring(snacks.image.shown[#snacks.image.shown].src))
+end
+if fetch_count(unread_seen, 'shot.png') ~= 1 then
+  fail('an unreadable copy was fetched ' .. fetch_count(unread_seen, 'shot.png') .. ' times')
+end
+preview_again('shot.png', shot.src)
+
+os.remove(shot.src)
+local flight_seen = call_set()
+local flight_before = #snacks.image.shown
+vim.api.nvim_set_current_win(state.messages_win)
+vim.api.nvim_win_set_cursor(state.messages_win, { shot_row, 4 })
+ui.preview_message_file()
+ui.preview_message_file()
+wait_until(function()
+  return #snacks.image.shown > flight_before
+end, 'an in-flight preview did not open')
+if fetch_count(flight_seen, 'shot.png') ~= 1 then
+  fail('an in-flight K started ' .. fetch_count(flight_seen, 'shot.png') .. ' fetches')
+end
+if snacks.image.shown[#snacks.image.shown].src ~= shot.src then
+  fail('an in-flight K did not reuse the same copy')
+end
+
+preview_named('File: clip.mp4', 'clip.mp4', 'F_MP4', 'image')
+preview_named('File: paper.pdf', 'paper.pdf', 'F_PDF', 'image')
+preview_named('File: notes.md', 'notes.md', 'F_MD', 'document')
+preview_named('File: paper.latex', 'paper.latex', 'F_LATEX', 'document')
+vim.fn.delete('/tmp/nvim-slack-preview/no-id', 'rf')
+local noid = preview_named('File: noid.png', 'noid.png', nil, 'image')
+if noid.src:find('/Downloads/', 1, true) or vim.fn.fnamemodify(noid.src, ':h') == save_dir then
+  fail('a preview without a file id was saved into Downloads: ' .. noid.src)
+end
 
 local function refused(line_fragment, notice_part)
   close_floats()
@@ -1663,7 +1838,7 @@ local thread_key = vim.fn.maparg('K', 'n', false, true)
 if thread_key.buffer ~= 1 or type(thread_key.callback) ~= 'function' then
   fail('K is not the preview key in a thread')
 end
-preview_named('File: threadshot.png', 'threadshot.png', 'image')
+preview_named('File: threadshot.png', 'threadshot.png', 'F_TPNG', 'image')
 
 close_floats()
 vim.opt.runtimepath:remove(snacks_root)
@@ -1708,7 +1883,19 @@ end, 20)
 if #new_calls(missing_seen) > 0 then
   fail('K without snacks still downloaded the file')
 end
-files_ui.download = real_download
+local function leaked(dir, before, label)
+  if vim.fn.isdirectory(dir) ~= 1 then
+    return
+  end
+  for _, name in ipairs(vim.fn.readdir(dir)) do
+    if not before[name] and (name:find('shot', 1, true) or name:find('clip', 1, true) or name:find('paper', 1, true) or name:find('notes', 1, true) or name:find('threadshot', 1, true) or name:find('noid', 1, true)) then
+      os.remove(dir .. '/' .. name)
+      fail('preview wrote ' .. name .. ' into ' .. label)
+    end
+  end
+end
+leaked(save_dir, saved_names, 'the download folder')
+leaked(vim.fn.getcwd(), cwd_names, 'the current directory')
 close_floats()
 state.view_mode = 'channel'
 state.thread_parent = nil

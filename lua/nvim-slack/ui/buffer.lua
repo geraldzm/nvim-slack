@@ -1735,7 +1735,7 @@ end
 
 -- K on a file line. A plain text line does nothing. Zip and other types are
 -- refused before any download. snacks is not required for the chat to load.
-function M.preview_message_file(opts)
+function M.preview_message_file()
   if state.view_mode == 'threads' then
     return false
   end
@@ -1768,17 +1768,11 @@ function M.preview_message_file(opts)
     vim.notify('External file, not previewed: ' .. link, vim.log.levels.WARN)
     return true
   end
-  local download_opts = {
-    on_done = function(saved)
-      if saved then
-        open_file_preview(saved, kind)
-      end
-    end,
-  }
-  if opts and opts.dir then
-    download_opts.dir = opts.dir
-  end
-  files_ui.download(file, download_opts)
+  files_ui.ensure_preview(file, function(saved)
+    if saved then
+      open_file_preview(saved, kind)
+    end
+  end)
   return true
 end
 
