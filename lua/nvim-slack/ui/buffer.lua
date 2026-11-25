@@ -201,7 +201,11 @@ function M.setup_channel_buffer()
   vim.keymap.set('n', '<CR>', function() M.open_channel_at_cursor() end, opts)
   vim.keymap.set('n', 'l', function() M.open_channel_at_cursor() end, opts)
   vim.keymap.set('n', 'r', function() M.refresh_channels() end, opts)
-  vim.keymap.set('n', 'T', function() M.open_threads() end, opts)
+  vim.keymap.set('n', 'T', function()
+    -- Change the message buffer after the key is finished. Editing it inside
+    -- the mapping puts the chat back and drops its colors.
+    vim.schedule(M.toggle_threads)
+  end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
 end
 
@@ -275,7 +279,9 @@ function M.setup_message_buffer()
     end
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
-  vim.keymap.set('n', 'T', function() M.open_threads() end, opts)
+  vim.keymap.set('n', 'T', function()
+    vim.schedule(M.toggle_threads)
+  end, opts)
   vim.keymap.set('n', 't', function()
     if state.view_mode ~= 'threads' then
       M.reply_to_thread()
@@ -979,12 +985,29 @@ local function place_edit_marks(buf)
   end
 end
 
+local function capture_color_marks(buf)
+  local ns = vim.api.nvim_create_namespace('slack_messages')
+  local saved = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+    local details = mark[4] or {}
+    saved[#saved + 1] = {
+      mark[2] + 1,
+      mark[3],
+      details.end_col,
+      details.hl_group,
+      details.line_hl_group,
+    }
+  end
+  state.good_marks = saved
+end
+
 local function capture_edit_state()
   local buf = state.messages_buf
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
   state.good_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  capture_color_marks(buf)
   for _, rec in ipairs(state.message_records or {}) do
     local pos = extmark_pos(rec.header_mark, false)
     if pos then
@@ -1013,6 +1036,9 @@ local function restore_message_snapshot()
   end
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, state.good_lines)
   place_edit_marks(buf)
+  if state.good_marks then
+    apply_marks(buf, 'slack_messages', state.good_marks)
+  end
   if cursor and win and vim.api.nvim_win_is_valid(win) then
     local count = vim.api.nvim_buf_line_count(buf)
     local line = math.max(1, math.min(cursor[1], count))
@@ -1113,7 +1139,7 @@ function M.begin_message_edit(how)
 end
 
 function M.guard_message_edits()
-  if state.rendering or state.restoring or not state.edit_lock then
+  if state.rendering or state.restoring or state.view_mode == 'threads' or not state.edit_lock then
     return
   end
   local buf = state.messages_buf
@@ -1219,6 +1245,9 @@ function M.refresh_messages(opts)
     state.fresh_history[channel_id] = newest_ts(messages)
     state.messages = messages
     state.loaded_channel_id = channel_id
+    if state.view_mode == 'threads' then
+      return
+    end
     M.render_messages({ ignore_edits = opts.force })
   end)
 end
@@ -1433,6 +1462,7 @@ function M.render_messages(opts)
   anchor_messages(state.messages_buf)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
   apply_marks(state.messages_buf, 'slack_messages', marks)
+  capture_color_marks(state.messages_buf)
 
   state.buffer_view = 'channel'
   state.buffer_channel_id = state.current_channel and state.current_channel.id or nil
@@ -1440,7 +1470,9 @@ function M.render_messages(opts)
   state.rendering = false
   M.highlight_selected_message()
 
-  if opts.preserve_view then
+  if opts.view then
+    restore_message_view(opts.view)
+  elseif opts.preserve_view then
     restore_message_view(saved)
   elseif state.follow_bottom ~= false then
     M.scroll_messages_bottom()
@@ -1716,6 +1748,10 @@ function M.render_threads(opts)
     return
   end
   state.rendering = true
+  -- The chat guard must not put the channel back over this list. That restore
+  -- keeps the words and drops the colors, and it leaves the cursor on line 1.
+  state.edit_lock = nil
+  state.good_lines = nil
   vim.api.nvim_set_option_value('modifiable', true, { buf = buf })
   vim.api.nvim_buf_clear_namespace(buf, vim.api.nvim_create_namespace('slack_edit'), 0, -1)
   state.message_records = {}
@@ -1903,10 +1939,25 @@ function M.scan_threads(opts)
   pump()
 end
 
+local threads_return_view
+
+function M.toggle_threads()
+  if state.view_mode == 'threads' then
+    M.leave_threads()
+    return
+  end
+  M.open_threads()
+end
+
 function M.open_threads()
   if M.message_dirty() then
     vim.notify('Finish editing your message first', vim.log.levels.WARN)
     return
+  end
+  if state.view_mode == 'channel' then
+    threads_return_view = saved_message_view()
+  else
+    threads_return_view = nil
   end
   state.threads_from_channel = state.current_channel
   state.thread_origin = nil
@@ -2004,6 +2055,7 @@ function M.render_thread(opts)
   anchor_messages(state.messages_buf)
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
   apply_marks(state.messages_buf, 'slack_messages', marks)
+  capture_color_marks(state.messages_buf)
 
   local parent = state.thread_parent
   local thread_ts = parent and (parent.thread_ts or parent.ts) or nil
@@ -2023,6 +2075,32 @@ function M.render_thread(opts)
   end
   M.sync_selected_message()
   M.resolve_missing_mentions()
+end
+
+function M.leave_threads()
+  M.stop_thread_scan()
+  local back = threads_return_view
+  threads_return_view = nil
+  if state.threads_from_channel then
+    state.current_channel = state.threads_from_channel
+  end
+  state.view_mode = 'channel'
+  state.thread_origin = nil
+  state.edit_lock = nil
+  state.good_lines = nil
+  local id = state.current_channel and state.current_channel.id
+  local cached = id and state.loaded_channel_id == id and state.messages and state.fresh_history[id] ~= nil
+  if cached then
+    state.follow_bottom = back == nil
+    M.render_messages({ ignore_edits = true, view = back })
+    return
+  end
+  state.follow_bottom = true
+  if state.current_channel then
+    M.refresh_messages()
+  else
+    M.render_messages({ ignore_edits = true })
+  end
 end
 
 -- Leave a thread, or leave the unread-threads list.
@@ -2049,17 +2127,7 @@ function M.go_back()
     return
   end
   if state.view_mode == 'threads' then
-    if state.threads_from_channel then
-      state.current_channel = state.threads_from_channel
-    end
-    state.view_mode = 'channel'
-    state.thread_origin = nil
-    state.follow_bottom = true
-    if state.current_channel then
-      M.refresh_messages()
-    else
-      M.render_messages({ ignore_edits = true })
-    end
+    M.leave_threads()
   end
 end
 

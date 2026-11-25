@@ -1200,6 +1200,11 @@ state.view_mode = 'channel'
 state.message_records = {}
 local seen_threads = call_set()
 ui.open_threads()
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+local replaced = table.concat(chat_lines(), '\n')
+if replaced:find('here is the zip', 1, true) or replaced:find('three files', 1, true) then
+  fail('opening threads put the chat back: ' .. replaced)
+end
 if not vim.wait(4000, function()
   return state.thread_scanning == false
 end, 20) then
@@ -1245,6 +1250,56 @@ end
 ui.go_back()
 if state.view_mode ~= 'channel' then
   fail('n on the thread list did not return to the channel')
+end
+
+state.messages = {
+  { type = 'message', user = 'U_SELF', text = 'colored chat line', ts = '12.000' },
+}
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.loaded_channel_id = 'C_ALPHA'
+state.fresh_history['C_ALPHA'] = '12.000'
+state.view_mode = 'channel'
+state.follow_bottom = true
+ui.render_messages({ ignore_edits = true })
+vim.api.nvim_set_current_win(state.messages_win)
+local body_row = line_with('colored chat line')
+if not body_row then
+  fail('toggle fixture did not render: ' .. table.concat(chat_lines(), '\n'))
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { body_row, 4 })
+ui.sync_selected_message()
+local before_hl = hl_groups(state.messages_buf, 'slack_messages')
+if not before_hl.SlackBody and not before_hl.SlackSelf and not before_hl.SlackTime then
+  fail('chat has no color before toggling threads')
+end
+vim.api.nvim_feedkeys('T', 'x', false)
+if not vim.wait(1000, function()
+  return state.view_mode == 'threads'
+end, 20) then
+  fail('T from the chat did not open threads: ' .. table.concat(chat_lines(), '\n'))
+end
+vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+local opened_list = table.concat(chat_lines(), '\n')
+if opened_list:find('colored chat line', 1, true) then
+  fail('T left the chat on screen: ' .. opened_list)
+end
+local list_hl = hl_groups(state.messages_buf, 'slack_messages')
+if not list_hl.SlackBody and not list_hl.SlackChannel and not list_hl.SlackUnread and not list_hl.SlackDm then
+  fail('thread list has no color: ' .. opened_list)
+end
+vim.api.nvim_feedkeys('T', 'x', false)
+if not vim.wait(1000, function()
+  return state.view_mode == 'channel'
+end, 20) then
+  fail('T did not return to the chat: ' .. table.concat(chat_lines(), '\n'))
+end
+local returned = table.concat(chat_lines(), '\n')
+if not returned:find('colored chat line', 1, true) then
+  fail('T did not restore the chat: ' .. returned)
+end
+local back_hl = hl_groups(state.messages_buf, 'slack_messages')
+if not back_hl.SlackBody and not back_hl.SlackSelf and not back_hl.SlackTime then
+  fail('chat lost its color after closing threads: ' .. returned)
 end
 line('unread_threads=true')
 
