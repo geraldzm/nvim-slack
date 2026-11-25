@@ -160,21 +160,21 @@ The direction is relative to the window you are in. From the chat, left moves to
 
 `<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat, and a thread reply opens that thread with the match on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. The search is a Slack request, so the user token needs the `search:read` scope. Without Telescope the key does not search.
 
-`<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. The thread list is not a chat: from that list, `<Ctrl-o>` opens the previous chat. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
+`<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the chats you opened. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
 
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
 | `<Enter>` or `l` | Open the channel on the cursor line |
-| `T` | Toggle the threads list |
+| `T` | Open the 20 newest threads in a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `r` | Refresh channel list |
 | `<leader>fw` | Search messages across chats with Telescope |
-| `:e` | Reload the open chat, thread, or threads list |
+| `:e` | Reload the open chat or thread |
 | `q` | Close Slack |
 
-The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` toggles the threads list in that pane. The channel list, the chat, and the composer show relative line numbers.
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` opens a Telescope dialog of the 20 newest threads and leaves this chat on screen. The channel list, the chat, and the composer show relative line numbers.
 
 #### Messages View (right pane)
 | Key | Action |
@@ -182,14 +182,14 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `j` | Move down one line |
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
-| `T` | Toggle the threads list |
+| `T` | Open the 20 newest threads in a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
-| `n` | Leave a thread and return to the channel. From the thread list, return to the channel |
+| `n` | Leave a thread and return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
 | `<leader>fw` | Search messages across chats with Telescope |
-| `:e` | Reload this chat, the open thread, or the threads list |
+| `:e` | Reload this chat or the open thread |
 | `q` | Close Slack |
 
 #### Message Actions (requires selected message)
@@ -206,17 +206,17 @@ A shared file is a line under the message, `File: traces.zip  19 MB`. Press Ente
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
-`T` shows the 20 most recent threads you follow, newest first, and `T` again returns to the chat. Older threads are left out and are not looked up. Each line is where the thread is and the start of the thread. A thread with new replies also shows how many are new. The list comes from the recent history of your channels and DMs. Those histories are read first, then the 20 newest are shown starting with the newest reply. Enter opens that thread. Opening it clears the new-reply mark and leaves the thread in the list. `n` returns to that same row, and `n` from the list returns to the channel. `r` or `:e` looks again. `:e` does that from the channel list, the threads list, and the composer. Slack on the web keeps its own unread mark until you open the thread there.
+`T` opens a Telescope dialog of the 20 most recent threads you follow, newest first. The chat stays where it is. Type in the prompt to narrow those rows. A thread outside those 20 is left out and is not looked up. Each row is where the thread is and the start of the thread. A thread with new replies also shows how many are new. The rows come from the recent history of your channels and DMs. Those histories are read first, then the 20 newest are listed starting with the newest reply. Enter closes the dialog and opens that thread. Closing the dialog without a choice leaves the chat that was open. Without Telescope, `T` says Telescope is required and the chat stays. `n` leaves an open thread and returns to its channel. `r` or `:e` reloads the open chat or thread. `:e` does that from the channel list, the chat, and the composer. Slack on the web keeps its own unread mark until you open the thread there.
 
 #### Thread View
 | Key | Action |
 |-----|--------|
 | `j`/`k` | Move down or up one line |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
-| `T` | Toggle the threads list |
+| `T` | Open the 20 newest threads in a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
-| `n` | Go back. From a thread opened in the list, return to that same row |
+| `n` | Go back to the channel |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
@@ -235,7 +235,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `<Ctrl-o>` | Normal | Older chat |
 | `<Ctrl-i>` | Normal | Newer chat |
 | `i` | Normal | Start typing |
-| `:e` | Normal | Reload the open chat, thread, or threads list |
+| `:e` | Normal | Reload the open chat or thread |
 | `<Esc>` | Insert | Stop typing |
 | `@` | Insert | Mention someone by name |
 

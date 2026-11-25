@@ -235,8 +235,8 @@ function M.setup_channel_buffer()
   vim.keymap.set('n', 'l', function() M.open_channel_at_cursor() end, opts)
   vim.keymap.set('n', 'r', function() M.refresh_channels() end, opts)
   vim.keymap.set('n', 'T', function()
-    -- Change the message buffer after the key is finished. Editing it inside
-    -- the mapping puts the chat back and drops its colors.
+    -- Open the dialog after the key is finished so T is not inserted into
+    -- the buffer. The chat itself stays where it is.
     vim.schedule(M.toggle_threads)
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
@@ -286,7 +286,7 @@ function M.setup_message_buffer()
     end,
   })
 
-  -- :e reloads a file. On this buffer it fetches the open chat, thread, or list.
+  -- :e reloads a file. On this buffer it fetches the open chat or thread.
   M.reload_on_edit(buf, 'messages')
 
   -- Keymaps
@@ -301,9 +301,7 @@ function M.setup_message_buffer()
     M.sync_selected_message()
   end, opts)
   vim.keymap.set('n', 'r', function()
-    if state.view_mode == 'threads' then
-      M.scan_threads({ force = true })
-    elseif state.view_mode == 'thread' then
+    if state.view_mode == 'thread' then
       M.refresh_thread({ force = true })
     else
       M.refresh_messages({ force = true })
@@ -407,8 +405,8 @@ function M.setup_input_buffer()
   M.reload_on_edit(buf, 'input')
 end
 
--- :e anywhere reloads the open chat, thread, or threads list. :edit clears
--- the buffer first, so each pane puts its own text back before that reload.
+-- :e anywhere reloads the open chat or thread. :edit clears the buffer
+-- first, so each pane puts its own text back before that reload.
 function M.reload_on_edit(buf, kind)
   if not buf then
     return
@@ -960,7 +958,7 @@ end
 -- Chats you have opened. Same rule as Neovim's jump list: the index is the
 -- chat on screen, older chats sit behind it, newer chats sit ahead of it.
 -- Ctrl-O and Ctrl-I only move the index. Another visit drops the newer ones.
--- The threads list is a browser, not a chat, so it is not stored.
+-- The threads dialog is not a chat, so opening it does not store a visit.
 local chat_jumps = {}
 local chat_jump_at = 0
 local chat_jump_restore = false
@@ -1569,14 +1567,9 @@ end
 
 -- A later call skips the history request and the buffer rebuild when the
 -- newest loaded timestamp is unchanged. Pass force to fetch again.
--- :e on any Slack pane. Same fetch as r: the threads list, the open thread,
--- or the channel.
+-- :e on any Slack pane. Same fetch as r: the open thread, or the channel.
 function M.reload_chat()
-  if state.view_mode == 'threads' then
-    -- :edit already cleared the lines. Draw the current list, then rescan.
-    M.render_threads()
-    M.scan_threads({ force = true })
-  elseif state.view_mode == 'thread' and state.thread_parent then
+  if state.view_mode == 'thread' and state.thread_parent then
     M.refresh_thread({ force = true })
   else
     M.refresh_messages({ force = true })
@@ -2259,6 +2252,30 @@ local function clip_snippet(text, limit)
   return snippet
 end
 
+function M.thread_picker_label(entry)
+  entry = type(entry) == 'table' and entry or {}
+  local channel
+  for _, item in ipairs(state.channels or {}) do
+    if item.id == entry.channel_id then
+      channel = item
+      break
+    end
+  end
+  local where = channel and channel_title(channel) or (entry.channel_id or 'thread')
+  local threads = require('nvim-slack.ui.threads')
+  local line = where
+  if threads.is_unread(entry) then
+    local count = threads.unread_count(entry)
+    local fresh = count == 1 and '1 new' or (tostring(count) .. ' new')
+    line = line .. '  ' .. fresh
+  end
+  local snippet = clip_snippet(entry.text, 80)
+  if snippet ~= '' then
+    line = line .. '  ' .. snippet
+  end
+  return line
+end
+
 local function thread_list_signature()
   local threads = require('nvim-slack.ui.threads')
   local parts = {}
@@ -2358,7 +2375,12 @@ end
 function M.stop_thread_scan()
   thread_scan_id = thread_scan_id + 1
   state.thread_scanning = false
+  state.thread_dialog = nil
   require('nvim-slack.utils').curl_async_stop()
+end
+
+function M.close_thread_dialog()
+  M.stop_thread_scan()
 end
 
 function M.scan_threads(opts)
@@ -2368,6 +2390,10 @@ function M.scan_threads(opts)
   local threads = require('nvim-slack.ui.threads')
   if opts.force then
     threads.invalidate()
+  end
+  local dialog = opts.dialog == true
+  if dialog then
+    state.thread_dialog = id
   end
   local channels = {}
   for _, channel in ipairs(state.channels or {}) do
@@ -2382,7 +2408,13 @@ function M.scan_threads(opts)
   local hold = opts.force == true
 
   local function still_here()
-    return id == thread_scan_id and state.view_mode == 'threads'
+    if id ~= thread_scan_id then
+      return false
+    end
+    if dialog then
+      return state.thread_dialog == id
+    end
+    return state.view_mode == 'threads'
   end
 
   local function paint(final)
@@ -2390,6 +2422,16 @@ function M.scan_threads(opts)
       return
     end
     if hold and not final then
+      return
+    end
+    if dialog then
+      local revealed = threads.reveal()
+      if #revealed == 0 and not final then
+        return
+      end
+      if opts.on_rows then
+        opts.on_rows(revealed)
+      end
       return
     end
     local signature = thread_list_signature()
@@ -2490,10 +2532,6 @@ end
 local threads_return_view
 
 function M.toggle_threads()
-  if state.view_mode == 'threads' then
-    M.leave_threads()
-    return
-  end
   M.open_threads()
 end
 
@@ -2502,34 +2540,14 @@ function M.open_threads()
     vim.notify('Finish editing your message first', vim.log.levels.WARN)
     return
   end
-  if state.view_mode == 'channel' then
-    threads_return_view = saved_message_view()
-  else
-    threads_return_view = nil
-  end
-  state.threads_from_channel = state.current_channel
-  state.thread_origin = nil
-  state.thread_parent = nil
-  state.thread_messages = {}
-  state.thread_ts = nil
-  state.is_thread_reply = false
-  state.view_mode = 'threads'
-  state.follow_bottom = false
-  M.render_threads({ cursor = 1 })
-  M.scan_threads()
+  require('nvim-slack.ui.thread_picker').open()
 end
 
-function M.open_listed_thread()
+function M.open_thread_entry(entry)
+  if type(entry) ~= 'table' then
+    return
+  end
   M.stop_thread_scan()
-  local win = state.messages_win
-  if not win or not vim.api.nvim_win_is_valid(win) then
-    return
-  end
-  local row = vim.api.nvim_win_get_cursor(win)[1]
-  local entry = state.thread_rows and state.thread_rows[row]
-  if not entry then
-    return
-  end
   local channel
   for _, item in ipairs(state.channels or {}) do
     if item.id == entry.channel_id then
@@ -2541,8 +2559,7 @@ function M.open_listed_thread()
     return
   end
   state.current_channel = channel
-  state.threads_cursor = row
-  state.thread_origin = 'threads'
+  state.thread_origin = 'channel'
   state.thread_parent = {
     ts = entry.thread_ts,
     thread_ts = entry.thread_ts,
@@ -2559,6 +2576,20 @@ function M.open_listed_thread()
   state.view_mode = 'thread'
   M.refresh_thread({ force = true })
   remember_chat()
+end
+
+function M.open_listed_thread()
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  local row = vim.api.nvim_win_get_cursor(win)[1]
+  local entry = state.thread_rows and state.thread_rows[row]
+  if not entry then
+    return
+  end
+  state.threads_cursor = row
+  M.open_thread_entry(entry)
 end
 
 -- Render thread view
@@ -2657,23 +2688,16 @@ function M.leave_threads()
   step_back_chat()
 end
 
--- Leave a thread, or leave the threads list.
+-- Leave a thread and return to its channel.
 function M.go_back()
   M.stop_thread_scan()
   if state.view_mode == 'thread' then
-    local back_to_threads = state.thread_origin == 'threads'
     state.thread_messages = {}
     state.thread_parent = nil
     state.thread_ts = nil
     state.is_thread_reply = false
     state.selected_message = nil
     state.mark_thread_on_load = false
-    if back_to_threads then
-      state.view_mode = 'threads'
-      state.follow_bottom = false
-      M.render_threads({ cursor = state.threads_cursor })
-      return
-    end
     state.view_mode = 'channel'
     state.thread_origin = nil
     state.follow_bottom = true
@@ -2845,8 +2869,6 @@ require('nvim-slack.api.users').set_cache_listener(function()
     local paint = { preserve_view = true }
     if state.view_mode == 'thread' and state.thread_parent then
       M.render_thread(paint)
-    elseif state.view_mode == 'threads' then
-      M.render_threads(paint)
     elseif state.view_mode == 'channel' then
       M.render_messages(paint)
     end

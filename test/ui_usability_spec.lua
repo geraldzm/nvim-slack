@@ -897,37 +897,26 @@ if state.view_mode ~= 'thread' then
 end
 line('edit_reloads_thread=true')
 
--- :e from any pane reloads the threads list and does not clear it first.
+-- :e from any pane reloads the open chat and does not open a threads list.
 ;(function()
   local function message_text()
     return table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
   end
-  local threads_mod = require('nvim-slack.ui.threads')
   local saved_channels = state.channels
   local saved_current = state.current_channel
-  threads_mod.reset()
-  local ts = '2100000099.000001'
-  threads_mod.observe_parent('C_RELOAD', {
-    type = 'message',
-    user = 'U_ZED',
-    text = 'reload me',
-    ts = ts,
-    thread_ts = ts,
-    reply_count = 1,
-    latest_reply = ts,
-    subscribed = true,
-    unread_count = 0,
-    last_read = ts,
-  })
   state.channels = { { id = 'C_RELOAD', name = 'reload' } }
   state.current_channel = state.channels[1]
-  state.view_mode = 'threads'
+  state.loaded_channel_id = nil
+  state.view_mode = 'channel'
   state.thread_parent = nil
   state.thread_messages = {}
+  state.messages = {
+    { type = 'message', user = 'U_ZED', text = 'stale before edit', ts = '1.000' },
+  }
   state.follow_bottom = false
   ui.render_channels()
-  ui.render_threads()
-  if not message_text():find('reload me', 1, true) then
+  ui.render_messages({ ignore_edits = true })
+  if not message_text():find('stale before edit', 1, true) then
     fail(':e fixture did not render: ' .. message_text())
   end
 
@@ -938,17 +927,15 @@ line('edit_reloads_thread=true')
     if not ok then
       fail(':e failed: ' .. tostring(err))
     end
+    if state.view_mode ~= 'channel' then
+      fail(':e opened a threads list: ' .. tostring(state.view_mode))
+    end
     local kept = message_text()
-    if not kept:find('reload me', 1, true) then
-      fail(':e cleared the thread list: ' .. kept)
+    if kept:find('No recent threads', 1, true) or kept:find('reload me', 1, true) then
+      fail(':e painted a threads list: ' .. kept)
     end
-    if state.view_mode ~= 'threads' then
-      fail(':e left the threads list')
-    end
-    if not vim.wait(8000, function()
-      return state.thread_scanning == false
-    end, 20) then
-      fail(':e did not finish the thread rescan')
+    if not kept:find('hello', 1, true) then
+      fail(':e did not load the chat: ' .. kept)
     end
     local hit = false
     for _, body in ipairs(new_calls(seen)) do
@@ -957,11 +944,7 @@ line('edit_reloads_thread=true')
       end
     end
     if not hit then
-      fail(':e did not rescan threads')
-    end
-    kept = message_text()
-    if not kept:find('reload me', 1, true) then
-      fail(':e dropped the thread after the rescan: ' .. kept)
+      fail(':e did not reload the chat')
     end
   end
 
@@ -980,7 +963,6 @@ line('edit_reloads_thread=true')
   end
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
   ui.paint_input_prompt()
-  threads_mod.reset()
   state.channels = saved_channels
   state.current_channel = saved_current
   state.view_mode = 'channel'
@@ -2051,136 +2033,99 @@ state.follow_bottom = false
 line('file_preview=true')
 end)()
 
-vim.api.nvim_set_current_win(state.messages_win)
-local threads_key = vim.fn.maparg('T', 'n', false, true)
-if threads_key.buffer ~= 1 then
-  fail('T does not list threads')
-end
-state.channels = {
-  { id = 'C_OLDER', name = 'older' },
-  { id = 'C_UNREAD', name = 'alpha' },
-  { id = 'C_QUIET', name = 'quiet' },
-}
-state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
-state.view_mode = 'channel'
-state.message_records = {}
-local seen_threads = call_set()
-ui.open_threads()
-vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
-local replaced = table.concat(chat_lines(), '\n')
-if replaced:find('here is the zip', 1, true) or replaced:find('three files', 1, true) then
-  fail('opening threads put the chat back: ' .. replaced)
-end
-if not vim.wait(4000, function()
-  return state.thread_scanning == false
-end, 20) then
-  fail('thread scan did not finish')
-end
-local thread_lines = chat_lines()
-local thread_text = table.concat(thread_lines, '\n')
-if not thread_lines[1] or not thread_lines[1]:find('#alpha', 1, true) or not thread_lines[1]:find('2 new', 1, true) or not thread_lines[1]:find('the lab notes are in the bundle', 1, true) then
-  fail('newest thread is not first: ' .. thread_text)
-end
-if not thread_lines[2] or not thread_lines[2]:find('#older', 1, true) or not thread_lines[2]:find('1 new', 1, true) or not thread_lines[2]:find('earlier question', 1, true) then
-  fail('older thread is missing: ' .. thread_text)
-end
-if thread_text:find('old thread', 1, true) or thread_text:find('#quiet', 1, true) then
-  fail('a thread you do not follow was listed: ' .. thread_text)
-end
-local probed = table.concat(new_calls(seen_threads), '\n')
-if not probed:find('conversations.replies', 1, true) or not probed:find('C_UNREAD', 1, true) then
-  fail('an unread thread was not looked up: ' .. probed)
-end
-vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
-ui.open_listed_thread()
-if state.view_mode ~= 'thread' then
-  fail('enter on a thread did not open it')
-end
-local opened = table.concat(chat_lines(), '\n')
-if not opened:find('the lab notes are in the bundle', 1, true) then
-  fail('opened thread did not show the message: ' .. opened)
-end
-ui.go_back()
-if state.view_mode ~= 'threads' then
-  fail('n did not return to the threads')
-end
-local after_one = chat_lines()
-local after_one_text = table.concat(after_one, '\n')
-if not after_one[1] or not after_one[1]:find('the lab notes are in the bundle', 1, true) or after_one[1]:find('2 new', 1, true) then
-  fail('opening a thread removed it or left the new mark: ' .. after_one_text)
-end
-if not after_one[2] or not after_one[2]:find('1 new', 1, true) or not after_one[2]:find('earlier question', 1, true) then
-  fail('the older thread lost its place: ' .. after_one_text)
-end
-vim.api.nvim_win_set_cursor(state.messages_win, { 2, 0 })
-ui.open_listed_thread()
-ui.go_back()
-local after_two = chat_lines()
-local after_two_text = table.concat(after_two, '\n')
-if not after_two[1] or not after_two[1]:find('the lab notes are in the bundle', 1, true) then
-  fail('the first thread left the list: ' .. after_two_text)
-end
-if not after_two[2] or not after_two[2]:find('earlier question', 1, true) or after_two[2]:find('1 new', 1, true) then
-  fail('the second thread left the list or kept its new mark: ' .. after_two_text)
-end
-if after_two_text:find('No recent threads', 1, true) then
-  fail('the list went empty while threads remained: ' .. after_two_text)
-end
-ui.go_back()
-if state.view_mode ~= 'channel' then
-  fail('n on the thread list did not return to the channel')
-end
+;(function()
+  local function mapped(buf, mode, lhs)
+    for _, item in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+      if item.lhs == lhs then
+        return true
+      end
+    end
+    return false
+  end
+  if not mapped(state.messages_buf, 'n', 'T') then
+    fail('T on the message pane does not open threads')
+  end
+  if mapped(state.messages_buf, 'i', 'T') then
+    fail('T is mapped while typing in the chat')
+  end
+  if not mapped(state.channels_buf, 'n', 'T') then
+    fail('T on the channel list does not open threads')
+  end
+  if mapped(state.channels_buf, 'i', 'T') then
+    fail('T is mapped while typing in the channel list')
+  end
+  if mapped(state.input_buf, 'n', 'T') or mapped(state.input_buf, 'i', 'T') then
+    fail('T is mapped in the composer')
+  end
+  local other = vim.api.nvim_create_buf(false, true)
+  local foreign = mapped(other, 'n', 'T')
+  vim.api.nvim_buf_delete(other, { force = true })
+  if foreign then
+    fail('T is mapped on an ordinary buffer')
+  end
 
-state.messages = {
-  { type = 'message', user = 'U_SELF', text = 'colored chat line', ts = '12.000' },
-}
-state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
-state.loaded_channel_id = 'C_ALPHA'
-state.fresh_history['C_ALPHA'] = '12.000'
-state.view_mode = 'channel'
-state.follow_bottom = true
-ui.render_messages({ ignore_edits = true })
-vim.api.nvim_set_current_win(state.messages_win)
-local body_row = line_with('colored chat line')
-if not body_row then
-  fail('toggle fixture did not render: ' .. table.concat(chat_lines(), '\n'))
-end
-vim.api.nvim_win_set_cursor(state.messages_win, { body_row, 4 })
-ui.sync_selected_message()
-local before_hl = hl_groups(state.messages_buf, 'slack_messages')
-if not before_hl.SlackBody and not before_hl.SlackSelf and not before_hl.SlackTime then
-  fail('chat has no color before toggling threads')
-end
-vim.api.nvim_feedkeys('T', 'x', false)
-if not vim.wait(1000, function()
-  return state.view_mode == 'threads'
-end, 20) then
-  fail('T from the chat did not open threads: ' .. table.concat(chat_lines(), '\n'))
-end
-vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
-local opened_list = table.concat(chat_lines(), '\n')
-if opened_list:find('colored chat line', 1, true) then
-  fail('T left the chat on screen: ' .. opened_list)
-end
-local list_hl = hl_groups(state.messages_buf, 'slack_messages')
-if not list_hl.SlackBody and not list_hl.SlackChannel and not list_hl.SlackUnread and not list_hl.SlackDm then
-  fail('thread list has no color: ' .. opened_list)
-end
-vim.api.nvim_feedkeys('T', 'x', false)
-if not vim.wait(1000, function()
-  return state.view_mode == 'channel'
-end, 20) then
-  fail('T did not return to the chat: ' .. table.concat(chat_lines(), '\n'))
-end
-local returned = table.concat(chat_lines(), '\n')
-if not returned:find('colored chat line', 1, true) then
-  fail('T did not restore the chat: ' .. returned)
-end
-local back_hl = hl_groups(state.messages_buf, 'slack_messages')
-if not back_hl.SlackBody and not back_hl.SlackSelf and not back_hl.SlackTime then
-  fail('chat lost its color after closing threads: ' .. returned)
-end
-line('unread_threads=true')
+  state.messages = {
+    { type = 'message', user = 'U_SELF', text = 'colored chat line', ts = '12.000' },
+  }
+  state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+  state.loaded_channel_id = 'C_ALPHA'
+  state.fresh_history['C_ALPHA'] = '12.000'
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.follow_bottom = true
+  ui.render_messages({ ignore_edits = true })
+  vim.api.nvim_set_current_win(state.messages_win)
+  local before = table.concat(chat_lines(), '\n')
+  if not before:find('colored chat line', 1, true) then
+    fail('thread dialog fixture did not render: ' .. before)
+  end
+  local before_hl = hl_groups(state.messages_buf, 'slack_messages')
+  if not before_hl.SlackBody and not before_hl.SlackSelf and not before_hl.SlackTime then
+    fail('chat has no color before opening threads')
+  end
+  local seen = call_set()
+  local notices = {}
+  local real_notify = vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = tostring(msg)
+    return real_notify(msg, level)
+  end
+  vim.api.nvim_feedkeys('T', 'x', false)
+  vim.wait(1000, function()
+    return #notices > 0
+  end, 20)
+  vim.notify = real_notify
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+  local said = false
+  for _, msg in ipairs(notices) do
+    if msg:find('Telescope', 1, true) and msg:find('required', 1, true) then
+      said = true
+    end
+  end
+  if not said then
+    fail('T without telescope did not say it is required: ' .. table.concat(notices, ' | '))
+  end
+  if state.view_mode ~= 'channel' then
+    fail('T without telescope replaced the chat: ' .. tostring(state.view_mode))
+  end
+  local after = table.concat(chat_lines(), '\n')
+  if after ~= before or not after:find('colored chat line', 1, true) then
+    fail('T without telescope changed the chat: ' .. after)
+  end
+  local after_hl = hl_groups(state.messages_buf, 'slack_messages')
+  if not after_hl.SlackBody and not after_hl.SlackSelf and not after_hl.SlackTime then
+    fail('T without telescope dropped the chat colors: ' .. after)
+  end
+  for _, body in ipairs(new_calls(seen)) do
+    if body:find('conversations.history', 1, true) or body:find('conversations.replies', 1, true) then
+      fail('T without telescope still loaded threads')
+    end
+  end
+  if state.thread_scanning then
+    fail('T without telescope started a thread scan')
+  end
+  vim.api.nvim_set_current_win(state.messages_win)
+end)()
 
 local function jump_key(key, mode, win)
   vim.api.nvim_set_current_win(win)
@@ -2342,182 +2287,6 @@ if not saw_new or saw_old then
 end
 line('recent_threads_capped=true')
 
--- Histories return oldest channel first. The list must still open on the
--- newest of the final 20, and a thread older than that set is not looked up.
-;(function()
-  local threads_mod = require('nvim-slack.ui.threads')
-  threads_mod.reset()
-  local limit = threads_mod.recent_limit
-  local total = limit + 8
-  local oldest_kept = total - limit + 1
-  local fixture = { C_STALE = {}, C_MID = {}, C_FRESH = {} }
-  local function slot(i)
-    if i <= 12 then
-      return 'C_STALE'
-    end
-    if i <= 20 then
-      return 'C_MID'
-    end
-    return 'C_FRESH'
-  end
-  for i = 1, total do
-    local ts = string.format('%d.%06d', 2100000000, i)
-    local bucket = fixture[slot(i)]
-    bucket[#bucket + 1] = {
-      type = 'message',
-      user = 'U_ZED',
-      text = 'thread ' .. i,
-      ts = ts,
-      reply_count = 1,
-      latest_reply = ts,
-    }
-  end
-  local fixture_path = scratch .. '/thread-fixture.json'
-  vim.fn.writefile({ vim.json.encode(fixture) }, fixture_path)
-  vim.env.NVIM_SLACK_THREAD_FIXTURE = fixture_path
-
-  local paints = {}
-  local real_render = ui.render_threads
-  ui.render_threads = function(opts)
-    real_render(opts)
-    local copy = {}
-    for _, text in ipairs(chat_lines()) do
-      copy[#copy + 1] = text
-    end
-    paints[#paints + 1] = copy
-  end
-
-  local function ids_in(lines)
-    local ids = {}
-    for _, text in ipairs(lines) do
-      local n = text:match('thread (%d+)')
-      if n then
-        ids[#ids + 1] = tonumber(n)
-      end
-    end
-    return ids
-  end
-
-  state.channels = {
-    { id = 'C_STALE', name = 'stale' },
-    { id = 'C_MID', name = 'mid' },
-    { id = 'C_FRESH', name = 'fresh' },
-  }
-  state.current_channel = state.channels[1]
-  state.loaded_channel_id = nil
-  state.view_mode = 'channel'
-  state.thread_parent = nil
-  state.thread_messages = {}
-  state.message_records = {}
-  state.follow_bottom = false
-  vim.api.nvim_set_current_win(state.messages_win)
-  local seen = call_set()
-  vim.api.nvim_feedkeys('T', 'x', false)
-  if not vim.wait(20000, function()
-    return state.view_mode == 'threads' and state.thread_scanning == false
-  end, 20) then
-    ui.render_threads = real_render
-    fail('newest-first scan did not finish: ' .. table.concat(chat_lines(), ' | '))
-  end
-  ui.render_threads = real_render
-  vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
-
-  local final_ids = ids_in(chat_lines())
-  if #final_ids ~= limit or final_ids[1] ~= total or final_ids[limit] ~= oldest_kept then
-    fail('final threads are not the newest 20: ' .. table.concat(chat_lines(), ' | '))
-  end
-  for i, id in ipairs(final_ids) do
-    if id ~= total - i + 1 then
-      fail('final list is not newest first: ' .. table.concat(chat_lines(), ' | '))
-    end
-  end
-
-  local first_ids
-  local shown = {}
-  local saw_thread = false
-  for _, lines in ipairs(paints) do
-    local ids = ids_in(lines)
-    if saw_thread and #ids == 0 then
-      fail('thread rows were cleared: ' .. table.concat(lines, ' | '))
-    end
-    if #ids > 0 then
-      saw_thread = true
-      if not first_ids then
-        first_ids = ids
-      end
-      if ids[1] ~= total then
-        fail('a thread paint did not start with the newest: ' .. table.concat(lines, ' | '))
-      end
-      for _, id in ipairs(ids) do
-        if id < oldest_kept or id > total then
-          fail('a thread outside the newest 20 was drawn: thread ' .. id)
-        end
-        shown[id] = true
-      end
-      for id in pairs(shown) do
-        local still = false
-        for _, other in ipairs(ids) do
-          if other == id then
-            still = true
-            break
-          end
-        end
-        if not still then
-          fail('thread ' .. id .. ' was drawn and then removed')
-        end
-      end
-    end
-  end
-  if not first_ids or first_ids[1] ~= total then
-    fail('the first thread row was not the newest')
-  end
-
-  local names = {}
-  for _, name in ipairs(vim.fn.readdir(call_dir)) do
-    if not seen[name] then
-      names[#names + 1] = name
-    end
-  end
-  table.sort(names, function(a, b)
-    return (tonumber(a:match('(%d+)')) or 0) < (tonumber(b:match('(%d+)')) or 0)
-  end)
-  local stale_at, fresh_at
-  local replies = {}
-  for index, name in ipairs(names) do
-    local body = table.concat(vim.fn.readfile(call_dir .. '/' .. name), '\n')
-    if body:find('conversations.history', 1, true) and body:find('C_STALE', 1, true) then
-      stale_at = stale_at or index
-    end
-    if body:find('conversations.history', 1, true) and body:find('C_FRESH', 1, true) then
-      fresh_at = fresh_at or index
-    end
-    if body:find('conversations.replies', 1, true) then
-      local ts = body:match('ts=(2100000000%.%d+)')
-      replies[#replies + 1] = ts
-    end
-  end
-  if not stale_at or not fresh_at or stale_at >= fresh_at then
-    fail('older channel history did not return first')
-  end
-  local newest_ts = string.format('%d.%06d', 2100000000, total)
-  local oldest_ts = string.format('%d.%06d', 2100000000, oldest_kept)
-  if replies[1] ~= newest_ts then
-    fail('the first lookup was not the newest thread: ' .. tostring(replies[1]))
-  end
-  if replies[#replies] ~= oldest_ts or #replies ~= limit then
-    fail('lookups were not the newest 20: ' .. tostring(#replies))
-  end
-  for i = 1, oldest_kept - 1 do
-    local old_ts = string.format('%d.%06d', 2100000000, i)
-    for _, ts in ipairs(replies) do
-      if ts == old_ts then
-        fail('an older thread was looked up: ' .. old_ts)
-      end
-    end
-  end
-  line('threads_newest_first=true')
-end)()
-
 ;(function()
   vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
   local telescope_root = scratch .. '/telescope-rtp'
@@ -2556,6 +2325,12 @@ function pickers.new(opts, defaults)
   end
   function picker:refresh(finder)
     self.refreshed = finder
+    self.refreshes = self.refreshes or {}
+    local copy = {}
+    for _, entry in ipairs(finder and finder.results or {}) do
+      copy[#copy + 1] = tostring(entry.display or '')
+    end
+    self.refreshes[#self.refreshes + 1] = copy
   end
   return picker
 end
@@ -2661,6 +2436,366 @@ return M
   if foreign then
     fail('a non-slack buffer has a message search map')
   end
+
+  ;(function()
+    local threads_mod = require('nvim-slack.ui.threads')
+    local pickers_mod = require('telescope.pickers')
+    local actions = require('telescope.actions')
+    local action_state = require('telescope.actions.state')
+    local limit = threads_mod.recent_limit
+    local total = limit + 8
+    local oldest_kept = total - limit + 1
+    local fixture = { C_STALE = {}, C_MID = {}, C_FRESH = {} }
+    local function slot(i)
+      if i <= 12 then
+        return 'C_STALE'
+      end
+      if i <= 20 then
+        return 'C_MID'
+      end
+      return 'C_FRESH'
+    end
+    for i = 1, total do
+      local ts = string.format('%d.%06d', 2100000000, i)
+      local bucket = fixture[slot(i)]
+      bucket[#bucket + 1] = {
+        type = 'message',
+        user = 'U_ZED',
+        text = 'thread ' .. i,
+        ts = ts,
+        reply_count = 1,
+        latest_reply = ts,
+      }
+    end
+    local fixture_path = scratch .. '/thread-fixture.json'
+    vim.fn.writefile({ vim.json.encode(fixture) }, fixture_path)
+    vim.env.NVIM_SLACK_THREAD_FIXTURE = fixture_path
+    threads_mod.reset()
+
+    state.messages = {
+      { type = 'message', user = 'U_ZED', text = 'pane stays on this chat', ts = '12.000' },
+    }
+    state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+    state.loaded_channel_id = 'C_ALPHA'
+    state.fresh_history['C_ALPHA'] = '12.000'
+    state.view_mode = 'channel'
+    state.thread_parent = nil
+    state.thread_messages = {}
+    state.follow_bottom = true
+    ui.render_messages({ ignore_edits = true })
+    local stayed = table.concat(chat_lines(), '\n')
+    if not stayed:find('pane stays on this chat', 1, true) then
+      fail('thread dialog fixture did not render the open chat: ' .. stayed)
+    end
+    state.channels = {
+      { id = 'C_STALE', name = 'stale' },
+      { id = 'C_MID', name = 'mid' },
+      { id = 'C_FRESH', name = 'fresh' },
+    }
+    state.loaded_channel_id = nil
+
+    local function thread_ids(lines)
+      local ids = {}
+      for _, text in ipairs(lines) do
+        local shown = type(text) == 'table' and (text.display or text.text) or text
+        local n = tostring(shown):match('thread (%d+)')
+        if n then
+          ids[#ids + 1] = tonumber(n)
+        end
+      end
+      return ids
+    end
+
+    local function press_t(win)
+      vim.api.nvim_set_current_win(win)
+      pickers_mod.last = nil
+      vim.api.nvim_feedkeys('T', 'x', false)
+    end
+
+    local seen = call_set()
+    press_t(state.messages_win)
+    if not vim.wait(20000, function()
+      local picker = pickers_mod.last
+      local results = picker and picker.refreshed and picker.refreshed.results
+      return picker
+        and picker.opts
+        and picker.opts.prompt_title == 'Threads'
+        and state.view_mode == 'channel'
+        and state.thread_scanning == false
+        and results
+        and #results == limit
+    end, 20) then
+      fail('T did not open the newest threads: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), ' | '))
+    end
+    local picker = pickers_mod.last
+    if picker.opts.previewer ~= false then
+      fail('the thread dialog added a preview')
+    end
+    if not picker.opts.sorter or picker.opts.sorter.name ~= 'empty' then
+      fail('the thread dialog uses a fuzzy sorter')
+    end
+    if type(picker.opts.on_input_filter_cb) ~= 'function' then
+      fail('the thread dialog has no prompt filter')
+    end
+    if type(actions.selected) ~= 'function' then
+      fail('enter on a thread is not telescope select')
+    end
+    local open_chat = table.concat(chat_lines(), '\n')
+    if open_chat ~= stayed or state.view_mode == 'threads' then
+      fail('T replaced the open chat: ' .. tostring(state.view_mode) .. ' ' .. open_chat)
+    end
+
+    local final_ids = thread_ids(picker.refreshed.results)
+    if #final_ids ~= limit or final_ids[1] ~= total or final_ids[limit] ~= oldest_kept then
+      fail('picker rows are not the newest 20: ' .. table.concat(picker.refreshes[#picker.refreshes] or {}, ' | '))
+    end
+    for i, id in ipairs(final_ids) do
+      if id ~= total - i + 1 then
+        fail('picker rows are not newest first')
+      end
+    end
+    local shown = {}
+    local saw_thread = false
+    for _, lines in ipairs(picker.refreshes or {}) do
+      local ids = thread_ids(lines)
+      if saw_thread and #ids == 0 then
+        fail('thread rows were cleared')
+      end
+      if #ids > 0 then
+        saw_thread = true
+        if ids[1] ~= total then
+          fail('a thread paint did not start with the newest: ' .. table.concat(lines, ' | '))
+        end
+        for _, id in ipairs(ids) do
+          if id < oldest_kept or id > total then
+            fail('a thread outside the newest 20 was listed: thread ' .. id)
+          end
+          shown[id] = true
+        end
+        for id in pairs(shown) do
+          local still = false
+          for _, other in ipairs(ids) do
+            if other == id then
+              still = true
+              break
+            end
+          end
+          if not still then
+            fail('thread ' .. id .. ' was listed and then removed')
+          end
+        end
+      end
+    end
+    if not saw_thread then
+      fail('the dialog never listed a thread')
+    end
+
+    local names = {}
+    for _, name in ipairs(vim.fn.readdir(call_dir)) do
+      if not seen[name] then
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names, function(a, b)
+      local ans, aseq = a:match('^call%-%d+%-(%d+)%-(%d+)%.txt$')
+      local bns, bseq = b:match('^call%-%d+%-(%d+)%-(%d+)%.txt$')
+      ans, bns = ans or '', bns or ''
+      if ans ~= bns then
+        return ans < bns
+      end
+      return (tonumber(aseq) or 0) < (tonumber(bseq) or 0)
+    end)
+    local stale_at, fresh_at
+    local replies = {}
+    for index, name in ipairs(names) do
+      local body = table.concat(vim.fn.readfile(call_dir .. '/' .. name), '\n')
+      if body:find('conversations.history', 1, true) and body:find('C_STALE', 1, true) then
+        stale_at = stale_at or index
+      end
+      if body:find('conversations.history', 1, true) and body:find('C_FRESH', 1, true) then
+        fresh_at = fresh_at or index
+      end
+      if body:find('conversations.replies', 1, true) then
+        replies[#replies + 1] = body:match('ts=(2100000000%.%d+)')
+      end
+    end
+    if not stale_at or not fresh_at or stale_at >= fresh_at then
+      fail('older channel history did not return first')
+    end
+    local newest_ts = string.format('%d.%06d', 2100000000, total)
+    local oldest_ts = string.format('%d.%06d', 2100000000, oldest_kept)
+    if replies[1] ~= newest_ts then
+      fail('the first lookup was not the newest thread: ' .. tostring(replies[1]))
+    end
+    if replies[#replies] ~= oldest_ts or #replies ~= limit then
+      fail('lookups were not the newest 20: ' .. tostring(#replies))
+    end
+    for i = 1, oldest_kept - 1 do
+      local old_ts = string.format('%d.%06d', 2100000000, i)
+      for _, ts in ipairs(replies) do
+        if ts == old_ts then
+          fail('an older thread was looked up: ' .. old_ts)
+        end
+      end
+    end
+
+    local only = picker.opts.on_input_filter_cb('thread ' .. total)
+    local only_rows = only and only.updated_finder and only.updated_finder.results or {}
+    if #only_rows ~= 1 or not tostring(only_rows[1].display):find('thread ' .. total, 1, true) then
+      fail('the prompt did not keep the matching thread')
+    end
+    local none = picker.opts.on_input_filter_cb('zzzz-absent')
+    local none_rows = none and none.updated_finder and none.updated_finder.results or {}
+    if #none_rows ~= 0 then
+      fail('the prompt kept a thread that does not match')
+    end
+    local restored = picker.opts.on_input_filter_cb('')
+    local restored_rows = restored and restored.updated_finder and restored.updated_finder.results or {}
+    local restored_ids = thread_ids(restored_rows)
+    if #restored_ids ~= limit or restored_ids[1] ~= total then
+      fail('clearing the prompt did not restore the newest threads')
+    end
+
+    require('nvim-slack.ui.thread_picker').dismiss()
+    if state.view_mode ~= 'channel' or table.concat(chat_lines(), '\n') ~= stayed then
+      fail('closing the dialog without a choice changed the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
+    end
+
+    vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
+    threads_mod.reset()
+    state.channels = {
+      { id = 'C_OLDER', name = 'older' },
+      { id = 'C_UNREAD', name = 'alpha' },
+      { id = 'C_QUIET', name = 'quiet' },
+    }
+    state.loaded_channel_id = nil
+    state.thread_parent = nil
+    state.view_mode = 'channel'
+    local unread_seen = call_set()
+    press_t(state.channels_win)
+    if not vim.wait(20000, function()
+      local current = pickers_mod.last
+      local results = current and current.refreshed and current.refreshed.results
+      return current
+        and current.opts
+        and current.opts.prompt_title == 'Threads'
+        and state.view_mode == 'channel'
+        and state.thread_scanning == false
+        and results
+        and #results == 2
+    end, 20) then
+      local current = pickers_mod.last
+      local shown_rows = current and current.refreshed and current.refreshed.results or {}
+      local texts = {}
+      for _, entry in ipairs(shown_rows) do
+        texts[#texts + 1] = tostring(entry.display)
+      end
+      fail('T on the channel list did not list the followed threads: ' .. table.concat(texts, ' | ') .. ' mode ' .. tostring(state.view_mode))
+    end
+    if table.concat(chat_lines(), '\n') ~= stayed then
+      fail('T on the channel list replaced the chat: ' .. table.concat(chat_lines(), '\n'))
+    end
+    picker = pickers_mod.last
+    local displays = {}
+    for _, entry in ipairs(picker.refreshed.results) do
+      displays[#displays + 1] = tostring(entry.display)
+    end
+    if not displays[1] or not displays[1]:find('#alpha', 1, true) or not displays[1]:find('2 new', 1, true) or not displays[1]:find('the lab notes are in the bundle', 1, true) then
+      fail('the newest thread is not first: ' .. table.concat(displays, ' | '))
+    end
+    if not displays[2] or not displays[2]:find('#older', 1, true) or not displays[2]:find('1 new', 1, true) or not displays[2]:find('earlier question', 1, true) then
+      fail('the older thread is missing: ' .. table.concat(displays, ' | '))
+    end
+    local joined = table.concat(displays, '\n')
+    if joined:find('old thread', 1, true) or joined:find('#quiet', 1, true) then
+      fail('a thread you do not follow was listed: ' .. joined)
+    end
+    local probed = false
+    for _, body in ipairs(new_calls(unread_seen)) do
+      if body:find('conversations.replies', 1, true) and body:find('C_UNREAD', 1, true) then
+        probed = true
+      end
+    end
+    if not probed then
+      fail('an unread thread was not looked up')
+    end
+    local matched = picker.opts.on_input_filter_cb('traces')
+    local matched_rows = matched and matched.updated_finder and matched.updated_finder.results or {}
+    if #matched_rows ~= 1 or not tostring(matched_rows[1].display):find('the lab notes are in the bundle', 1, true) then
+      fail('the prompt did not keep the matching unread thread')
+    end
+    if tostring(matched_rows[1].display):find('earlier question', 1, true) then
+      fail('the prompt kept a thread that does not match')
+    end
+    local dropped = picker.opts.on_input_filter_cb('zzzz-absent')
+    if #(dropped and dropped.updated_finder and dropped.updated_finder.results or {}) ~= 0 then
+      fail('a non-matching prompt still listed threads')
+    end
+    local both = picker.opts.on_input_filter_cb('')
+    local both_rows = both and both.updated_finder and both.updated_finder.results or {}
+    if #both_rows ~= 2 or not tostring(both_rows[1].display):find('#alpha', 1, true) then
+      fail('clearing the prompt did not restore newest first')
+    end
+
+    action_state.set_selected_entry(both_rows[1])
+    actions.selected(0)
+    if state.view_mode ~= 'thread' then
+      fail('enter on a thread did not open it: ' .. tostring(state.view_mode))
+    end
+    local opened = table.concat(chat_lines(), '\n')
+    if not opened:find('the lab notes are in the bundle', 1, true) then
+      fail('the chosen thread is not on screen: ' .. opened)
+    end
+    if opened:find('pane stays on this chat', 1, true) or opened:find('No recent threads', 1, true) then
+      fail('enter left the previous chat on screen: ' .. opened)
+    end
+
+    press_t(state.messages_win)
+    if not vim.wait(2000, function()
+      local current = pickers_mod.last
+      return current and current.opts and current.opts.prompt_title == 'Threads'
+    end, 20) then
+      fail('T from an open thread did not open the dialog')
+    end
+    if state.view_mode ~= 'thread' or not table.concat(chat_lines(), '\n'):find('the lab notes are in the bundle', 1, true) then
+      fail('T from an open thread replaced the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
+    end
+    require('nvim-slack.ui.thread_picker').dismiss()
+    if state.view_mode ~= 'thread' or not table.concat(chat_lines(), '\n'):find('the lab notes are in the bundle', 1, true) then
+      fail('closing the dialog from a thread left the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
+    end
+    vim.api.nvim_set_current_win(state.messages_win)
+    vim.api.nvim_feedkeys('n', 'x', false)
+    if state.view_mode ~= 'channel' then
+      fail('n from the opened thread did not return to the channel: ' .. tostring(state.view_mode))
+    end
+    if table.concat(chat_lines(), '\n'):find('No recent threads', 1, true) then
+      fail('n opened a threads list')
+    end
+
+    require('nvim-slack.ui.thread_picker').dismiss()
+    threads_mod.reset()
+    vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
+    state.channels = {
+      { id = 'C_ALPHA', name = 'alpha' },
+      { id = 'C_BETA', name = 'beta' },
+    }
+    state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+    state.view_mode = 'channel'
+    state.thread_parent = nil
+    state.thread_messages = {}
+    state.thread_ts = nil
+    state.loaded_channel_id = 'C_ALPHA'
+    state.messages = {
+      { type = 'message', user = 'U_ZED', text = 'search starts here', ts = '12.000' },
+    }
+    state.fresh_history['C_ALPHA'] = '12.000'
+    state.follow_bottom = true
+    ui.render_messages({ ignore_edits = true })
+    ui.render_channels()
+    vim.api.nvim_set_current_win(state.messages_win)
+    line('threads_dialog=true')
+  end)()
 
   local function press_search()
     vim.api.nvim_set_current_win(state.messages_win)
