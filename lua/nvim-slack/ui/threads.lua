@@ -1,9 +1,12 @@
 -- The 20 most recent threads you follow, newest reply first. Slack has no
 -- method that lists them, so this index is built from channel history plus one
 -- conversations.replies probe per thread that can still place in that 20.
--- Older threads are not looked up. Opening a thread stores a local read
--- cursor. That cursor only clears the new-reply mark. The row stays until a
--- newer thread pushes it out of the 20. The web app keeps its own unread mark.
+-- Older threads are not looked up. Probes run newest first, and a row is
+-- drawn only once every newer candidate in that 20 has been probed, so the
+-- list never fills with a batch that a later channel will wipe. Opening a
+-- thread stores a local read cursor. That cursor only clears the new-reply
+-- mark. The row stays until a newer thread pushes it out of the 20. The web
+-- app keeps its own unread mark.
 local M = {}
 
 local index = {}
@@ -204,6 +207,8 @@ local function top_keys()
 end
 
 -- Probed threads inside the newest 20. Newest latest_reply is first.
+-- An unprobed newer thread does not hide an older probed one here. The
+-- on-screen list uses reveal() so that newer thread is drawn first.
 function M.recent()
   local keep, rows = top_keys()
   local shown = {}
@@ -213,6 +218,40 @@ function M.recent()
     end
   end
   return shown
+end
+
+-- Leading probed rows of the newest 20. The first row is the newest thread
+-- that can still place. Older rows stay hidden until that newer one is
+-- probed, so a paint never shows a thread a newer one will knock out.
+function M.reveal()
+  local rows = ranked()
+  local shown = {}
+  local stop = math.min(M.recent_limit, #rows)
+  for i = 1, stop do
+    local entry = rows[i]
+    if entry.probed_reply ~= entry.latest_reply then
+      break
+    end
+    shown[#shown + 1] = entry
+  end
+  return shown
+end
+
+-- Newest thread that can still place in the 20 and still needs a lookup.
+function M.next_probe()
+  local rows = ranked()
+  local stop = math.min(M.recent_limit, #rows)
+  for i = 1, stop do
+    local entry = rows[i]
+    if entry.probed_reply ~= entry.latest_reply and entry.thread_ts and entry.thread_ts ~= '' then
+      return entry
+    end
+  end
+  return nil
+end
+
+function M.reset()
+  index = {}
 end
 
 -- ts is the newest reply now on screen. A newer latest_reply brings the
@@ -250,6 +289,7 @@ function M.pending(channel_id)
       rows[#rows + 1] = entry
     end
   end
+  table.sort(rows, by_latest)
   return rows
 end
 

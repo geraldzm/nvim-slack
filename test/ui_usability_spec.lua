@@ -37,7 +37,7 @@ vim.fn.mkdir(call_dir, 'p')
 local stub = stub_dir .. '/curl'
 local stub_src = [[
 #!/usr/bin/python3
-import os, sys
+import json, os, sys, urllib.parse
 call_dir = os.environ["NVIM_SLACK_CURL_CALLS"]
 os.makedirs(call_dir, exist_ok=True)
 n = len(os.listdir(call_dir))
@@ -50,8 +50,57 @@ args = [a.decode("utf-8", "replace") for a in argv if a]
 for i, arg in enumerate(args):
     if arg == "-o" and i + 1 < len(args):
         open(args[i + 1], "wb").write(b"PK\x03\x04zip")
+def slack_form(name):
+    for i, arg in enumerate(args):
+        if arg == "-d" and i + 1 < len(args):
+            found = urllib.parse.parse_qs(args[i + 1], keep_blank_values=True).get(name) or []
+            if found:
+                return found[0]
+    return ""
+
+def thread_fixture_body():
+    path = os.environ.get("NVIM_SLACK_THREAD_FIXTURE") or ""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        fixture = json.load(open(path))
+    except Exception:
+        return None
+    channel = slack_form("channel")
+    msgs = fixture.get(channel)
+    if not isinstance(msgs, list):
+        return None
+    if "conversations.replies" in text_argv:
+        want = slack_form("ts")
+        parent = None
+        for msg in msgs:
+            if str(msg.get("ts")) == want:
+                parent = dict(msg)
+                break
+        if parent is None:
+            return None
+        parent["subscribed"] = True
+        parent["unread_count"] = 1
+        parent["last_read"] = str(parent.get("ts") or "")
+        parent["thread_ts"] = str(parent.get("ts") or "")
+        return json.dumps({"ok": True, "messages": [parent]})
+    if "conversations.history" in text_argv:
+        history = []
+        for msg in msgs:
+            item = dict(msg)
+            item.pop("unread_count", None)
+            item.pop("subscribed", None)
+            item.pop("last_read", None)
+            history.append(item)
+        history.reverse()
+        return json.dumps({"ok": True, "has_more": False, "messages": history})
+    return None
+
 body = '{"ok":true,"user_id":"U_SELF","user":"self","team_id":"T1","team":"Team"}'
-if "users.list" in text_argv:
+fixed = thread_fixture_body()
+if fixed is not None:
+    body = fixed
+elif "users.list" in text_argv:
     body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
 elif "files.info" in text_argv:
     body = '{"ok":true,"file":{"id":"F_ONLY","name":"alone.zip","size":5,"mode":"hosted","is_external":false,"url_private_download":"https://files.slack.com/files-pri/T1-F_ONLY/download/alone.zip"}}'
@@ -1839,6 +1888,182 @@ if not saw_new or saw_old then
   fail('an older thread was still looked up')
 end
 line('recent_threads_capped=true')
+
+-- Histories return oldest channel first. The list must still open on the
+-- newest of the final 20, and a thread older than that set is not looked up.
+;(function()
+  local threads_mod = require('nvim-slack.ui.threads')
+  threads_mod.reset()
+  local limit = threads_mod.recent_limit
+  local total = limit + 8
+  local oldest_kept = total - limit + 1
+  local fixture = { C_STALE = {}, C_MID = {}, C_FRESH = {} }
+  local function slot(i)
+    if i <= 12 then
+      return 'C_STALE'
+    end
+    if i <= 20 then
+      return 'C_MID'
+    end
+    return 'C_FRESH'
+  end
+  for i = 1, total do
+    local ts = string.format('%d.%06d', 2100000000, i)
+    local bucket = fixture[slot(i)]
+    bucket[#bucket + 1] = {
+      type = 'message',
+      user = 'U_ZED',
+      text = 'thread ' .. i,
+      ts = ts,
+      reply_count = 1,
+      latest_reply = ts,
+    }
+  end
+  local fixture_path = scratch .. '/thread-fixture.json'
+  vim.fn.writefile({ vim.json.encode(fixture) }, fixture_path)
+  vim.env.NVIM_SLACK_THREAD_FIXTURE = fixture_path
+
+  local paints = {}
+  local real_render = ui.render_threads
+  ui.render_threads = function(opts)
+    real_render(opts)
+    local copy = {}
+    for _, text in ipairs(chat_lines()) do
+      copy[#copy + 1] = text
+    end
+    paints[#paints + 1] = copy
+  end
+
+  local function ids_in(lines)
+    local ids = {}
+    for _, text in ipairs(lines) do
+      local n = text:match('thread (%d+)')
+      if n then
+        ids[#ids + 1] = tonumber(n)
+      end
+    end
+    return ids
+  end
+
+  state.channels = {
+    { id = 'C_STALE', name = 'stale' },
+    { id = 'C_MID', name = 'mid' },
+    { id = 'C_FRESH', name = 'fresh' },
+  }
+  state.current_channel = state.channels[1]
+  state.loaded_channel_id = nil
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.message_records = {}
+  state.follow_bottom = false
+  vim.api.nvim_set_current_win(state.messages_win)
+  local seen = call_set()
+  vim.api.nvim_feedkeys('T', 'x', false)
+  if not vim.wait(20000, function()
+    return state.view_mode == 'threads' and state.thread_scanning == false
+  end, 20) then
+    ui.render_threads = real_render
+    fail('newest-first scan did not finish: ' .. table.concat(chat_lines(), ' | '))
+  end
+  ui.render_threads = real_render
+  vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
+
+  local final_ids = ids_in(chat_lines())
+  if #final_ids ~= limit or final_ids[1] ~= total or final_ids[limit] ~= oldest_kept then
+    fail('final threads are not the newest 20: ' .. table.concat(chat_lines(), ' | '))
+  end
+  for i, id in ipairs(final_ids) do
+    if id ~= total - i + 1 then
+      fail('final list is not newest first: ' .. table.concat(chat_lines(), ' | '))
+    end
+  end
+
+  local first_ids
+  local shown = {}
+  local saw_thread = false
+  for _, lines in ipairs(paints) do
+    local ids = ids_in(lines)
+    if saw_thread and #ids == 0 then
+      fail('thread rows were cleared: ' .. table.concat(lines, ' | '))
+    end
+    if #ids > 0 then
+      saw_thread = true
+      if not first_ids then
+        first_ids = ids
+      end
+      if ids[1] ~= total then
+        fail('a thread paint did not start with the newest: ' .. table.concat(lines, ' | '))
+      end
+      for _, id in ipairs(ids) do
+        if id < oldest_kept or id > total then
+          fail('a thread outside the newest 20 was drawn: thread ' .. id)
+        end
+        shown[id] = true
+      end
+      for id in pairs(shown) do
+        local still = false
+        for _, other in ipairs(ids) do
+          if other == id then
+            still = true
+            break
+          end
+        end
+        if not still then
+          fail('thread ' .. id .. ' was drawn and then removed')
+        end
+      end
+    end
+  end
+  if not first_ids or first_ids[1] ~= total then
+    fail('the first thread row was not the newest')
+  end
+
+  local names = {}
+  for _, name in ipairs(vim.fn.readdir(call_dir)) do
+    if not seen[name] then
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names, function(a, b)
+    return (tonumber(a:match('(%d+)')) or 0) < (tonumber(b:match('(%d+)')) or 0)
+  end)
+  local stale_at, fresh_at
+  local replies = {}
+  for index, name in ipairs(names) do
+    local body = table.concat(vim.fn.readfile(call_dir .. '/' .. name), '\n')
+    if body:find('conversations.history', 1, true) and body:find('C_STALE', 1, true) then
+      stale_at = stale_at or index
+    end
+    if body:find('conversations.history', 1, true) and body:find('C_FRESH', 1, true) then
+      fresh_at = fresh_at or index
+    end
+    if body:find('conversations.replies', 1, true) then
+      local ts = body:match('ts=(2100000000%.%d+)')
+      replies[#replies + 1] = ts
+    end
+  end
+  if not stale_at or not fresh_at or stale_at >= fresh_at then
+    fail('older channel history did not return first')
+  end
+  local newest_ts = string.format('%d.%06d', 2100000000, total)
+  local oldest_ts = string.format('%d.%06d', 2100000000, oldest_kept)
+  if replies[1] ~= newest_ts then
+    fail('the first lookup was not the newest thread: ' .. tostring(replies[1]))
+  end
+  if replies[#replies] ~= oldest_ts or #replies ~= limit then
+    fail('lookups were not the newest 20: ' .. tostring(#replies))
+  end
+  for i = 1, oldest_kept - 1 do
+    local old_ts = string.format('%d.%06d', 2100000000, i)
+    for _, ts in ipairs(replies) do
+      if ts == old_ts then
+        fail('an older thread was looked up: ' .. old_ts)
+      end
+    end
+  end
+  line('threads_newest_first=true')
+end)()
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
