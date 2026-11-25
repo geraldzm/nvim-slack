@@ -171,18 +171,49 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_SEARCH
         ]})
     else:
         body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"search channel without the hit","ts":"11.000"}]}'
+elif "conversations.history" in text_argv and slack_form("channel") == "C_THREAD":
+    body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"billing channel root","ts":"1800000009.000100"}]}'
 elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD":
-    if (
-        slack_form("ts") == "1800000010.000100"
-        and slack_form("latest") == "1800000011.000200"
-        and slack_form("inclusive") == "true"
-    ):
-        body = json.dumps({"ok": True, "messages": [
-            {"type": "message", "user": "U_ZED", "text": "billing thread started", "ts": "1800000010.000100", "thread_ts": "1800000010.000100"},
-            {"type": "message", "user": "U_QUINN", "text": "the billing reply you wanted", "ts": "1800000011.000200", "thread_ts": "1800000010.000100"},
-        ]})
+    parent_ts = "1800000010.000100"
+    reply_ts = "1800000011.000200"
+    if slack_form("ts") != parent_ts:
+        body = '{"ok":true,"messages":[]}'
     else:
-        body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"billing thread started","ts":"1800000010.000100","thread_ts":"1800000010.000100"}]}'
+        parent = {"type": "message", "user": "U_ZED", "text": "billing thread started", "ts": parent_ts, "thread_ts": parent_ts}
+        replies = []
+        for i in range(1, 151):
+            replies.append({
+                "type": "message",
+                "user": "U_ZED",
+                "text": "filler reply %d" % i,
+                "ts": "1800000010.%06d" % i,
+                "thread_ts": parent_ts,
+            })
+        replies.append({
+            "type": "message",
+            "user": "U_QUINN",
+            "text": "the billing reply you wanted",
+            "ts": reply_ts,
+            "thread_ts": parent_ts,
+        })
+        oldest = slack_form("oldest")
+        latest = slack_form("latest")
+        inclusive = slack_form("inclusive") == "true"
+        try:
+            limit = int(slack_form("limit") or "100")
+        except ValueError:
+            limit = 100
+        def in_range(ts):
+            if oldest and (ts < oldest or (ts == oldest and not inclusive)):
+                return False
+            if latest and (ts > latest or (ts == latest and not inclusive)):
+                return False
+            return True
+        # Replies are oldest first. The parent takes one slot. A later reply
+        # is withheld unless the requested window actually reaches it.
+        chosen = [item for item in replies if in_range(item["ts"])]
+        page = chosen[: max(0, limit - 1)]
+        body = json.dumps({"ok": True, "messages": [parent] + page})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2749,9 +2780,34 @@ return M
   if table.concat(chat_lines(), '\n'):find('ship the deploy notes tonight', 1, true) then
     fail('the previous chat stayed on screen')
   end
+  local bar = vim.api.nvim_get_option_value('winbar', { win = state.messages_win })
+  if not bar:find('billing thread started', 1, true) or bar:find('the billing reply you wanted', 1, true) then
+    fail('the thread title used the reply: ' .. bar)
+  end
   local replies_call = body_has(new_calls(seen), 'conversations.replies', 'C_THREAD')
-  if not replies_call or not replies_call:find('latest=1800000011.000200', 1, true) or not replies_call:find('inclusive=true', 1, true) then
-    fail('opening the reply did not load that reply')
+  if not replies_call
+      or not replies_call:find('oldest=1800000011.000200', 1, true)
+      or not replies_call:find('latest=1800000011.000200', 1, true)
+      or not replies_call:find('inclusive=true', 1, true) then
+    fail('opening the reply did not ask for that reply')
+  end
+
+  local back_seen = call_set()
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_feedkeys('n', 'x', false)
+  if state.view_mode ~= 'channel' or not state.current_channel or state.current_channel.id ~= 'C_THREAD' then
+    fail('n did not return to the reply channel: ' .. tostring(state.view_mode) .. ' ' .. tostring(state.current_channel and state.current_channel.id))
+  end
+  local back_text = table.concat(chat_lines(), '\n')
+  if back_text:find('ship the deploy notes tonight', 1, true) or back_text:find('older search context', 1, true) then
+    fail('n left the previous chat on screen: ' .. table.concat(chat_lines(), ' | '))
+  end
+  local root_row, root_top, root_bot = visible_line('billing channel root')
+  if not root_row then
+    fail('n did not show the reply channel: ' .. table.concat(chat_lines(), ' | ') .. ' window ' .. tostring(root_top) .. '-' .. tostring(root_bot))
+  end
+  if not body_has(new_calls(back_seen), 'conversations.history', 'C_THREAD') then
+    fail('n did not load the reply channel')
   end
 
   local removed = call_set()

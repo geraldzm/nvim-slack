@@ -1035,6 +1035,7 @@ local function activate_thread(channel, parent, origin, opts)
   M.stop_thread_scan()
   local refresh = { force = true }
   if type(opts) == 'table' then
+    refresh.oldest = opts.oldest
     refresh.latest = opts.latest
     refresh.inclusive = opts.inclusive
     refresh.limit = opts.limit
@@ -1090,19 +1091,24 @@ function M.open_search_hit(match)
   M.stop_thread_scan()
   local ts = match.ts and tostring(match.ts) or nil
   local parent_ts = search_reply_parent(match)
-  -- The latest page would miss an older hit. End the window on this timestamp
-  -- so the match is the last line and the chat scrolls to it.
-  local window = { force = true, latest = ts, inclusive = true }
   if parent_ts then
     local origin = state.view_mode == 'threads' and 'threads' or 'channel'
+    -- Replies come back oldest first. A latest timestamp still returns the
+    -- first page, so a later reply is missing. Ask for this timestamp only.
+    -- The parent text comes from that response, not from the reply.
     activate_thread(channel, {
       ts = parent_ts,
       thread_ts = parent_ts,
-      text = match.text,
-      user = match.user,
-    }, origin, window)
+    }, origin, {
+      force = true,
+      oldest = ts,
+      latest = ts,
+      inclusive = true,
+    })
   else
-    activate_channel(channel, window)
+    -- History comes back newest first. End the window on this timestamp so
+    -- the match is the last line and the chat scrolls to it.
+    activate_channel(channel, { force = true, latest = ts, inclusive = true })
   end
   remember_chat()
 end
@@ -1612,6 +1618,12 @@ function M.refresh_thread(opts)
     state.thread_messages = messages
     state.loaded_thread_key = key
     state.view_mode = 'thread'
+    -- The first reply row is the parent. A search hit only knew the reply.
+    local first = messages[1]
+    if type(first) == 'table' and state.thread_parent and tostring(first.ts) == tostring(thread_ts) then
+      state.thread_parent.text = first.text
+      state.thread_parent.user = first.user
+    end
     if state.mark_thread_on_load then
       state.mark_thread_on_load = false
       require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
@@ -2598,7 +2610,17 @@ function M.go_back()
     state.view_mode = 'channel'
     state.thread_origin = nil
     state.follow_bottom = true
-    M.render_messages({ ignore_edits = true })
+    -- A thread opened from search can belong to a channel whose history was
+    -- never loaded. Rendering state.messages would paint the previous chat.
+    local id = state.current_channel and state.current_channel.id
+    local cached = id and state.loaded_channel_id == id and state.messages and state.fresh_history[id] ~= nil
+    if cached then
+      M.render_messages({ ignore_edits = true })
+    elseif state.current_channel then
+      M.refresh_messages({ force = true })
+    else
+      M.render_messages({ ignore_edits = true })
+    end
     step_back_chat()
     return
   end
