@@ -650,6 +650,58 @@ function M.location_label()
   return chat
 end
 
+-- The same id always picks the same slot, on a light or dark background.
+local PERSON_DARK = {
+  '#b1e18e',
+  '#8ee1aa',
+  '#8edae1',
+  '#8e9ce1',
+  '#bf8ee1',
+  '#e18ec5',
+  '#e18e9c',
+}
+local PERSON_LIGHT = {
+  '#3f7b14',
+  '#147b36',
+  '#14727b',
+  '#14257b',
+  '#50147b',
+  '#7b1459',
+  '#7b1425',
+}
+local PERSON_COUNT = #PERSON_DARK
+
+local function background_is_light()
+  local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = 'Normal', link = false, create = false })
+  local raw = ok and type(hl) == 'table' and hl.bg or nil
+  if type(raw) ~= 'number' then
+    return false
+  end
+  local r = math.floor(raw / 65536) % 256
+  local g = math.floor(raw / 256) % 256
+  local b = raw % 256
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 140
+end
+
+local function person_slot(user_id)
+  local n = 0
+  for i = 1, #user_id do
+    n = (n * 33 + user_id:byte(i)) % 16777213
+  end
+  return (n % PERSON_COUNT) + 1
+end
+
+local function person_hl(user_id)
+  local me = require('nvim-slack.api').get_user_info().user_id
+  if me and user_id == me then
+    return 'SlackSelf'
+  end
+  if type(user_id) ~= 'string' or user_id == '' then
+    return 'SlackUser'
+  end
+  return 'SlackPerson' .. person_slot(user_id)
+end
+
 function M.update_location_bar()
   local win = state.messages_win
   if not win or not vim.api.nvim_win_is_valid(win) then
@@ -683,8 +735,7 @@ function M.update_location_bar()
     if vim.fn.strchars(snippet) > 60 then
       snippet = vim.fn.strcharpart(snippet, 0, 59) .. '…'
     end
-    local me = require('nvim-slack.api').get_user_info().user_id
-    local who_hl = (me and parent.user == me) and 'SlackSelf' or 'SlackUser'
+    local who_hl = person_hl(parent.user)
     bar = '%#SlackLocation# ' .. esc(chat)
       .. ' %#SlackRule#› %#' .. who_hl .. '#' .. esc(who)
       .. '%#SlackBody#: ' .. esc(snippet)
@@ -781,11 +832,7 @@ local function append_message(lines, marks, msg, users, opts)
   local time_mark = { row, time_at, time_at + #time, 'SlackTime' }
   table.insert(marks, time_mark)
   local name_at = time_at + #time + 1
-  -- The signed-in user, whoever the token belongs to, is not the same color
-  -- as everyone else.
-  local me = require('nvim-slack.api').get_user_info().user_id
-  local name_hl = (me and msg.user == me) and 'SlackSelf' or 'SlackUser'
-  mark(marks, row, name_at, name_at + #name, name_hl)
+  mark(marks, row, name_at, name_at + #name, person_hl(msg.user))
   if suffix ~= '' then
     local suffix_at = name_at + #name
     mark(marks, row, suffix_at, suffix_at + #suffix, 'SlackThread')
@@ -2737,6 +2784,10 @@ function M.setup_highlights()
   vim.api.nvim_set_hl(0, 'SlackUnread', { fg = mention, bold = true })
   vim.api.nvim_set_hl(0, 'SlackUser', { fg = user, bold = true })
   vim.api.nvim_set_hl(0, 'SlackSelf', { fg = self_user, bold = true })
+  local people = background_is_light() and PERSON_LIGHT or PERSON_DARK
+  for i, color in ipairs(people) do
+    vim.api.nvim_set_hl(0, 'SlackPerson' .. i, { fg = color, bold = true })
+  end
   vim.api.nvim_set_hl(0, 'SlackTime', { fg = time })
   vim.api.nvim_set_hl(0, 'SlackPrompt', { fg = time })
   vim.api.nvim_set_hl(0, 'SlackMention', { fg = mention, bold = true })

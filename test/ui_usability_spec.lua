@@ -668,31 +668,70 @@ if not moved:find('line-one', 1, true) or moved:find('line-two', 1, true) then
 end
 line('jk_moves_one_line=true')
 
-local message_hl = hl_groups(state.messages_buf, 'slack_messages')
-if not message_hl.SlackUser or not message_hl.SlackTime then
-  fail('message names and times are not colored')
-end
-if not hl_fg('SlackUser') or not hl_fg('SlackTime') or hl_fg('SlackUser') == hl_fg('SlackTime') then
-  fail('names and times use the same color')
-end
-if hl_fg('SlackUser') == hl_fg('Normal') then
-  fail('names use the same color as the message text')
-end
-line('message_colors=true')
+;(function()
+  local function author_group(label)
+    local lines = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+    local row
+    for i, text in ipairs(lines) do
+      if text:find(label, 1, true) then
+        row = i
+        break
+      end
+    end
+    if not row then
+      return nil
+    end
+    local ns = vim.api.nvim_create_namespace('slack_messages')
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state.messages_buf, ns, 0, -1, { details = true })) do
+      if mark[2] + 1 == row then
+        local group = mark[4].hl_group
+        if group and group ~= 'SlackTime' and group ~= 'SlackUnread' and group ~= 'SlackBody' then
+          return group
+        end
+      end
+    end
+  end
 
-state.messages = {
-  { type = 'message', user = 'U_SELF', text = 'mine', ts = '1.000' },
-  { type = 'message', user = 'U_ZED', text = 'theirs', ts = '2.000' },
-}
-ui.render_messages()
-local people = hl_groups(state.messages_buf, 'slack_messages')
-if not people.SlackSelf or not people.SlackUser then
-  fail('own messages and other people share one name color')
-end
-if not hl_fg('SlackSelf') or hl_fg('SlackSelf') == hl_fg('SlackUser') or hl_fg('SlackSelf') == hl_fg('Normal') then
-  fail('own name color is not distinct')
-end
-line('self_color=true')
+  local zed_first = author_group('Zed (zed)')
+  if not zed_first or not zed_first:find('^SlackPerson%d+$') or not hl_groups(state.messages_buf, 'slack_messages').SlackTime then
+    fail('message names and times are not colored: ' .. tostring(zed_first))
+  end
+  if not hl_fg(zed_first) or not hl_fg('SlackTime') or hl_fg(zed_first) == hl_fg('SlackTime') then
+    fail('names and times use the same color')
+  end
+  if hl_fg(zed_first) == hl_fg('Normal') then
+    fail('names use the same color as the message text')
+  end
+  line('message_colors=true')
+
+  state.messages = {
+    { type = 'message', user = 'U_SELF', text = 'mine', ts = '1.000' },
+    { type = 'message', user = 'U_ZED', text = 'theirs', ts = '2.000' },
+    { type = 'message', user = 'U_QUINN', text = 'third', ts = '3.000' },
+  }
+  ui.render_messages()
+  local mine = author_group('Self Person (self)')
+  local zed = author_group('Zed (zed)')
+  local mina = author_group('Mina Cole (mina)')
+  if mine ~= 'SlackSelf' or zed ~= zed_first or not mina or not mina:find('^SlackPerson%d+$') then
+    fail('own messages and other people share one name color: ' .. tostring(mine) .. ' ' .. tostring(zed) .. ' ' .. tostring(mina))
+  end
+  if zed == mina or hl_fg(zed) == hl_fg(mina) then
+    fail('different people share a name color: ' .. tostring(zed) .. ' ' .. tostring(mina))
+  end
+  if not hl_fg('SlackSelf') or hl_fg('SlackSelf') == hl_fg(zed) or hl_fg('SlackSelf') == hl_fg('Normal') then
+    fail('own name color is not distinct')
+  end
+  if hl_fg(zed) == hl_fg('Normal') or hl_fg(mina) == hl_fg('Normal') then
+    fail('other people use the message text color')
+  end
+  ui.render_messages()
+  if author_group('Zed (zed)') ~= zed or author_group('Mina Cole (mina)') ~= mina or author_group('Self Person (self)') ~= 'SlackSelf' then
+    fail('a person color did not stay')
+  end
+  line('self_color=true')
+  line('person_colors=true')
+end)()
 
 vim.api.nvim_set_current_win(state.channels_win)
 local channel_j = vim.fn.maparg('j', 'n', false, true)
