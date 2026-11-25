@@ -277,12 +277,23 @@ function M.setup_message_buffer()
     require('nvim-slack.ui.reactions').open()
   end, opts)
   vim.keymap.set('n', '<CR>', function()
+    -- A file line downloads that file. Message text still saves or opens the thread.
+    if M.download_message_file() then
+      return
+    end
     if not M.save_message_edit() then
       M.open_thread()
     end
   end, opts)
+  vim.keymap.set('v', '<CR>', function()
+    local first = vim.fn.line('v')
+    local last = vim.fn.line('.')
+    M.download_files_in_range(first, last)
+    M.sync_selected_message()
+    local key = vim.api.nvim_replace_termcodes('<Esc>', true, false, true)
+    vim.api.nvim_feedkeys(key, 'nx', false)
+  end, opts)
   vim.keymap.set('n', 'n', function() M.go_back() end, opts)
-  vim.keymap.set('n', 'gf', function() M.download_message_file() end, opts)
   -- Own messages are edited here. Anyone else's text still jumps to the composer.
   local edit_keys = { i = 'i', a = 'a', I = 'I', A = 'A', o = 'o', O = 'O', ['<Insert>'] = 'insert' }
   for key, how in pairs(edit_keys) do
@@ -1014,6 +1025,20 @@ local function record_header(rec)
   return rec.header_line
 end
 
+-- The message whose header is the greatest line at or above this row.
+local function message_covering(line)
+  local best_line = nil
+  local best = nil
+  for _, info in ipairs(state.message_records or {}) do
+    local start_line = record_header(info)
+    if start_line and start_line <= line and (not best_line or start_line > best_line) then
+      best_line = start_line
+      best = info
+    end
+  end
+  return best, best_line
+end
+
 local function own_body_at(line)
   for _, rec in ipairs(state.message_records or {}) do
     if rec.mine then
@@ -1260,15 +1285,7 @@ function M.sync_selected_message()
     return
   end
   local line = vim.api.nvim_win_get_cursor(win)[1]
-  local best_line = nil
-  local best = nil
-  for _, info in ipairs(state.message_records or {}) do
-    local start_line = record_header(info)
-    if start_line and start_line <= line and (not best_line or start_line > best_line) then
-      best_line = start_line
-      best = info
-    end
-  end
+  local best, best_line = message_covering(line)
   state.selected_message = best
   if best_line then
     state.message_cursor = best_line
@@ -1292,36 +1309,55 @@ local function visible_message(msg)
   return type(msg.files) == 'table' and #msg.files > 0
 end
 
+-- File rows are indented four spaces and are not part of the editable body.
+local function file_on_line(row)
+  if type(row) ~= 'number' or row < 1 then
+    return nil
+  end
+  local rec = message_covering(row)
+  local buf = state.messages_buf
+  if not rec or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local text = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ''
+  text = text:gsub('^    ', '', 1)
+  for _, item in ipairs(rec.files or {}) do
+    if text == item.line then
+      return item
+    end
+  end
+end
+
+-- Downloads each file line in the inclusive range. Other lines are skipped.
+-- Returns true when at least one file line was in the range.
+function M.download_files_in_range(line_a, line_b, opts)
+  if type(line_a) ~= 'number' or type(line_b) ~= 'number' then
+    return false
+  end
+  local first = math.min(line_a, line_b)
+  local last = math.max(line_a, line_b)
+  local found = false
+  local files_ui = require('nvim-slack.ui.files')
+  for row = first, last do
+    local file = file_on_line(row)
+    if file then
+      found = true
+      files_ui.download(file, opts)
+    end
+  end
+  return found
+end
+
+-- Downloads the file on the cursor line only. Returns false when that line
+-- is not a file, so Enter can still save the message or open the thread.
 function M.download_message_file(opts)
   M.sync_selected_message()
-  local rec = state.selected_message
-  local files = rec and rec.files or {}
   local win = state.messages_win
-  local text = ''
-  if win and vim.api.nvim_win_is_valid(win) and state.messages_buf then
-    local row = vim.api.nvim_win_get_cursor(win)[1]
-    local line = vim.api.nvim_buf_get_lines(state.messages_buf, row - 1, row, false)[1] or ''
-    text = line:gsub('^    ', '', 1)
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return false
   end
-  local file = nil
-  for _, item in ipairs(files) do
-    if text == item.line then
-      file = item
-      break
-    end
-  end
-  if not file and #files == 1 then
-    file = files[1]
-  end
-  if not file then
-    if #files > 1 then
-      vim.notify('Move onto a file and press gf', vim.log.levels.WARN)
-    else
-      vim.notify('This message has no file', vim.log.levels.WARN)
-    end
-    return
-  end
-  require('nvim-slack.ui.files').download(file, opts)
+  local row = vim.api.nvim_win_get_cursor(win)[1]
+  return M.download_files_in_range(row, row, opts)
 end
 
 -- Render messages

@@ -181,12 +181,11 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 |-----|--------|
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
-| `<Enter>` | Update your message when you changed it. Otherwise open the thread |
-| `gf` | Download the file on this line. One file on the message downloads from anywhere on it |
+| `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 
-A shared file is a line under the message, `File: traces.zip  19 MB`. The download goes to `~/Downloads` when that folder exists, otherwise the current directory. An existing file is kept and the new one gets a numeric suffix.
+A shared file is a line under the message, `File: traces.zip  19 MB`. Press Enter on that line to download it. Select several file lines and press Enter to download only those. The download goes to `~/Downloads` when that folder exists, otherwise the current directory. An existing file is kept and the new one gets a numeric suffix.
 
-Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter, to send the update. Enter on a message you did not change opens its thread. Other people's messages stay as they are.
+Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
 #### Thread View
 | Key | Action |
@@ -196,7 +195,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `n` | Go back to channel view |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
-| `<Enter>` | Update your message when you changed it. Otherwise open the thread |
+| `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `r` or `:e` | Reload this thread from Slack |
 | `q` | Close Slack |
 

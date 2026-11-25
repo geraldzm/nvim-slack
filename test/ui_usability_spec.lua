@@ -943,9 +943,17 @@ end
 line('message_date=true')
 
 vim.api.nvim_set_current_win(state.messages_win)
+local cr = vim.fn.maparg('<CR>', 'n', false, true)
+if cr.buffer ~= 1 then
+  fail('enter does not act on the message under the cursor')
+end
+local visual_cr = vim.fn.maparg('<CR>', 'v', false, true)
+if visual_cr.buffer ~= 1 then
+  fail('enter on a selection does not download those files')
+end
 local gf = vim.fn.maparg('gf', 'n', false, true)
-if gf.buffer ~= 1 then
-  fail('gf does not download a file')
+if type(gf) == 'table' and gf.buffer == 1 then
+  fail('gf still downloads a file')
 end
 local zip_url = 'https://files.slack.com/files-pri/T1-F_ZIP/download/traces.zip'
 state.view_mode = 'channel'
@@ -1041,18 +1049,24 @@ for _, body in ipairs(new_calls(seen_files)) do
   end
 end
 if not fetched then
-  fail('gf did not fetch the Slack file: ' .. table.concat(new_calls(seen_files), '\n---\n'))
+  fail('enter did not fetch the Slack file: ' .. table.concat(new_calls(seen_files), '\n---\n'))
+end
+local zip_header = zip_row - 1
+vim.api.nvim_win_set_cursor(state.messages_win, { zip_header, 0 })
+ui.sync_selected_message()
+if ui.download_message_file({ dir = download_dir }) then
+  fail('enter off the file line downloaded the only file on the message')
 end
 local note_row = line_with('here is the zip')
 vim.api.nvim_win_set_cursor(state.messages_win, { note_row, 4 })
 ui.sync_selected_message()
-if ui.download_message_file({ dir = download_dir }) ~= nil then
-  -- two files, cursor on the text: must not download either
+if ui.download_message_file({ dir = download_dir }) then
+  fail('enter on message text downloaded a file')
 end
 local after_note = vim.fn.readdir(download_dir)
 for _, name in ipairs(after_note) do
   if name ~= 'traces.zip' and name ~= 'traces.zip.part' then
-    fail('gf on a multi-file message downloaded ' .. name)
+    fail('enter off a file line downloaded ' .. name)
   end
 end
 local external_row = line_with('File: remote.bin')
@@ -1081,6 +1095,59 @@ if not informed or not downloaded_id then
 end
 if vim.fn.filereadable(download_dir .. '/alone.zip') == 0 then
   fail('alone.zip was not saved')
+end
+
+local function hosted(id, name)
+  return {
+    id = id,
+    name = name,
+    size = 10,
+    mode = 'hosted',
+    is_external = false,
+    url_private_download = 'https://files.slack.com/files-pri/T1-' .. id .. '/download/' .. name,
+  }
+end
+state.messages = {
+  {
+    type = 'message',
+    user = 'U_SELF',
+    text = 'three files',
+    ts = '9.000',
+    files = { hosted('F_A', 'a.zip'), hosted('F_B', 'b.zip'), hosted('F_C', 'c.zip') },
+  },
+}
+ui.render_messages({ ignore_edits = true })
+local row_a = line_with('File: a.zip')
+local row_b = line_with('File: b.zip')
+local row_c = line_with('File: c.zip')
+if not row_a or not row_b or not row_c then
+  fail('three file lines were not shown: ' .. table.concat(chat_lines(), '\n'))
+end
+if not (row_a < row_b and row_b < row_c) then
+  fail('file lines are out of order')
+end
+local picked = scratch .. '/picked'
+vim.fn.mkdir(picked, 'p')
+local seen_pick = call_set()
+if not ui.download_files_in_range(row_a, row_b, { dir = picked }) then
+  fail('a selection of two file lines found no files')
+end
+if vim.fn.filereadable(picked .. '/a.zip') == 0 or vim.fn.filereadable(picked .. '/b.zip') == 0 then
+  fail('the two selected files were not saved')
+end
+if vim.fn.filereadable(picked .. '/c.zip') == 1 then
+  fail('the file outside the selection was downloaded')
+end
+local picked_urls = table.concat(new_calls(seen_pick), '\n')
+if not picked_urls:find('/a.zip', 1, true) or not picked_urls:find('/b.zip', 1, true) then
+  fail('the selection did not fetch both files: ' .. picked_urls)
+end
+if picked_urls:find('/c.zip', 1, true) then
+  fail('the selection fetched the file that was not selected')
+end
+local text_row = line_with('three files')
+if ui.download_files_in_range(text_row, text_row, { dir = picked }) then
+  fail('a text line was treated as a file')
 end
 line('file_download=true')
 
