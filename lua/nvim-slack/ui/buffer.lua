@@ -2086,6 +2086,19 @@ function M.scan_threads(opts)
     if qpos < #queue then
       qpos = qpos + 1
       local probe = queue[qpos]
+      local wanted = false
+      for _, entry in ipairs(threads.pending(probe.channel_id)) do
+        if entry.thread_ts == probe.thread_ts then
+          wanted = true
+          break
+        end
+      end
+      -- A newer thread from a later channel can push this one out of the 20
+      -- before its lookup runs.
+      if not wanted then
+        vim.schedule(pump)
+        return
+      end
       require('nvim-slack.api.conversations').replies(probe.channel_id, probe.thread_ts, function(replies)
         if not still_here() then
           if id == thread_scan_id then

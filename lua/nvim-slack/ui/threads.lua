@@ -1,8 +1,9 @@
--- Recent threads you follow, newest reply first. Slack has no method that lists
--- them, so this index is built from channel history plus one conversations.replies
--- probe per thread whose latest reply moved. Opening a thread stores a local
--- read cursor. That cursor only clears the new-reply mark. The row stays.
--- The web app keeps its own unread mark.
+-- The 20 most recent threads you follow, newest reply first. Slack has no
+-- method that lists them, so this index is built from channel history plus one
+-- conversations.replies probe per thread that can still place in that 20.
+-- Older threads are not looked up. Opening a thread stores a local read
+-- cursor. That cursor only clears the new-reply mark. The row stays until a
+-- newer thread pushes it out of the 20. The web app keeps its own unread mark.
 local M = {}
 
 local index = {}
@@ -162,22 +163,56 @@ function M.unread_count(entry)
   return 1
 end
 
--- Followed threads that have been probed, whether or not they still have new
--- replies. Newest latest_reply is first.
-function M.recent()
+-- How many threads the list keeps. Anything older is left out of the view
+-- and is not probed.
+M.recent_limit = 20
+
+local function by_latest(a, b)
+  if a.latest_reply ~= b.latest_reply then
+    return M.ts_after(a.latest_reply, b.latest_reply)
+  end
+  if tostring(a.channel_id) ~= tostring(b.channel_id) then
+    return tostring(a.channel_id) < tostring(b.channel_id)
+  end
+  return tostring(a.thread_ts) < tostring(b.thread_ts)
+end
+
+-- Followed threads, newest reply first. Unprobed rows stay in this ranking
+-- so an older probed thread does not fill a slot a newer one still needs.
+local function ranked()
   local rows = {}
   for _, entry in pairs(index) do
-    if entry and entry.probed_reply and entry.subscribed ~= false then
+    if entry and entry.subscribed ~= false and entry.latest_reply and entry.latest_reply ~= ''
+      and entry.thread_ts and entry.thread_ts ~= ''
+    then
       rows[#rows + 1] = entry
     end
   end
-  table.sort(rows, function(a, b)
-    if a.latest_reply ~= b.latest_reply then
-      return M.ts_after(a.latest_reply, b.latest_reply)
-    end
-    return tostring(a.channel_id) < tostring(b.channel_id)
-  end)
+  table.sort(rows, by_latest)
   return rows
+end
+
+local function top_keys()
+  local rows = ranked()
+  local keep = {}
+  local stop = math.min(M.recent_limit, #rows)
+  for i = 1, stop do
+    local entry = rows[i]
+    keep[key_of(entry.channel_id, entry.thread_ts)] = true
+  end
+  return keep, rows
+end
+
+-- Probed threads inside the newest 20. Newest latest_reply is first.
+function M.recent()
+  local keep, rows = top_keys()
+  local shown = {}
+  for _, entry in ipairs(rows) do
+    if keep[key_of(entry.channel_id, entry.thread_ts)] and entry.probed_reply then
+      shown[#shown + 1] = entry
+    end
+  end
+  return shown
 end
 
 -- ts is the newest reply now on screen. A newer latest_reply brings the
@@ -199,13 +234,15 @@ function M.invalidate()
   end
 end
 
--- Threads in this channel whose unread fields are still missing. A scan that
--- was left mid-way uses this to finish probes without fetching history again.
+-- Threads in this channel that can still place in the newest 20 and whose
+-- unread fields are missing. A scan that was left mid-way uses this to finish
+-- probes without fetching history again. Older threads are not returned.
 function M.pending(channel_id)
+  local keep = top_keys()
   local rows = {}
   for _, entry in pairs(index) do
     if entry.channel_id == channel_id
-      and entry.subscribed ~= false
+      and keep[key_of(entry.channel_id, entry.thread_ts)]
       and entry.probed_reply ~= entry.latest_reply
       and entry.thread_ts
       and entry.thread_ts ~= ''

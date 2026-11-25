@@ -1414,6 +1414,68 @@ if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
 end
 line('chat_jumps=true')
 
+local threads = require('nvim-slack.ui.threads')
+local limit = threads.recent_limit
+local newest_n = limit + 5
+for i = 1, newest_n do
+  local ts = string.format('1800000000.%06d', i)
+  threads.observe_parent('C_CAP', {
+    type = 'message',
+    user = 'U_ZED',
+    text = 'cap ' .. i,
+    ts = ts,
+    thread_ts = ts,
+    reply_count = 1,
+    latest_reply = ts,
+    subscribed = true,
+    unread_count = 0,
+    last_read = ts,
+  })
+end
+threads.observe_message('C_CAP', {
+  type = 'message',
+  user = 'U_ZED',
+  text = 'too old to probe',
+  ts = '1000000000.000001',
+  reply_count = 2,
+  latest_reply = '1000000000.000009',
+})
+threads.observe_message('C_CAP', {
+  type = 'message',
+  user = 'U_ZED',
+  text = 'new enough to probe',
+  ts = '1900000000.000001',
+  reply_count = 2,
+  latest_reply = '1900000000.000009',
+})
+local capped = threads.recent()
+local inside = newest_n - (limit - 2)
+local outside = inside - 1
+if #capped ~= limit - 1 then
+  fail('thread list kept ' .. #capped .. ' rows')
+end
+if capped[1].text ~= 'cap ' .. newest_n or capped[#capped].text ~= 'cap ' .. inside then
+  fail('thread list is not the newest rows: ' .. capped[1].text .. ' .. ' .. capped[#capped].text)
+end
+for _, entry in ipairs(capped) do
+  if entry.text == 'cap ' .. outside or entry.text == 'too old to probe' or entry.text == 'new enough to probe' then
+    fail('an older thread stayed in the list: ' .. entry.text)
+  end
+end
+local saw_new, saw_old = false, false
+for _, entry in ipairs(threads.pending('C_CAP')) do
+  if entry.text == 'new enough to probe' then
+    saw_new = true
+  end
+  if entry.text == 'too old to probe' or entry.text == 'cap ' .. outside then
+    saw_old = true
+  end
+end
+if not saw_new or saw_old then
+  fail('an older thread was still looked up')
+end
+line('recent_threads_capped=true')
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then
