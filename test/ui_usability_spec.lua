@@ -199,20 +199,13 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
         oldest = slack_form("oldest")
         latest = slack_form("latest")
         inclusive = slack_form("inclusive") == "true"
-        try:
-            limit = int(slack_form("limit") or "100")
-        except ValueError:
-            limit = 100
-        def in_range(ts):
-            if oldest and (ts < oldest or (ts == oldest and not inclusive)):
-                return False
-            if latest and (ts > latest or (ts == latest and not inclusive)):
-                return False
-            return True
-        # Replies are oldest first. The parent takes one slot. A later reply
-        # is withheld unless the requested window actually reaches it.
-        chosen = [item for item in replies if in_range(item["ts"])]
-        page = chosen[: max(0, limit - 1)]
+        # Replies are oldest first, so latest alone is the first page and this
+        # reply is not on it. Include it only when both bounds are its ts.
+        if oldest == reply_ts and latest == reply_ts and inclusive:
+            target = replies[len(replies) - 1]
+            page = [target]
+        else:
+            page = replies[:99]
         body = json.dumps({"ok": True, "messages": [parent] + page})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
