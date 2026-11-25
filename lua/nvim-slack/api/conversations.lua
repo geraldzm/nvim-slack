@@ -45,6 +45,8 @@ function M.history(channel_id, callback, options)
     limit = options.limit or 100,
     oldest = options.oldest,
     latest = options.latest,
+    -- Without this, a latest timestamp excludes the message at that timestamp.
+    inclusive = options.inclusive and 'true' or nil,
   }, function(data, error)
     if error then
       callback(nil, error)
@@ -135,6 +137,7 @@ function M.replies(channel_id, thread_ts, callback, options)
     limit = options.limit or 100,
     oldest = options.oldest,
     latest = options.latest,
+    inclusive = options.inclusive and 'true' or nil,
   }, function(data, error)
     if error then
       callback(nil, error)

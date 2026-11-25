@@ -82,8 +82,9 @@ This tells Slack what your app can do as you.
 - `reactions:read` - See emoji reactions
 - `reactions:write` - Add emoji reactions
 - `files:read` - See files shared with you and download them
+- `search:read` - Search messages across chats
 
-Adding `files:read` to an app that is already installed requires reinstalling it to the workspace.
+Adding `files:read` to an app that is already installed requires reinstalling it to the workspace. Adding `search:read` requires the same reinstall.
 
 ### Step 3: Install App to Workspace
 
@@ -156,6 +157,8 @@ The channel list, the chat, and the composer are ordinary Neovim windows, same a
 
 The direction is relative to the window you are in. From the chat, left moves to the channel list. From the channel list, left again leaves Neovim and selects the tmux pane on the left when there is one. The same rule applies down from the composer and right from the chat. `h`, `j`, `k`, and `l` stay inside the current pane. `n` in the chat leaves a thread.
 
+`<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat, and a thread reply opens that thread with the match on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. The search is a Slack request, so the user token needs the `search:read` scope. Without Telescope the key does not search.
+
 `<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. The thread list is not a chat: from that list, `<Ctrl-o>` opens the previous chat. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
 
 #### Channel List (left pane)
@@ -166,6 +169,7 @@ The direction is relative to the window you are in. From the chat, left moves to
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `r` | Refresh channel list |
+| `<leader>fw` | Search messages across chats with Telescope |
 | `:e` | Reload the open chat, thread, or threads list |
 | `q` | Close Slack |
 
@@ -183,6 +187,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `n` | Leave a thread and return to the channel. From the thread list, return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
+| `<leader>fw` | Search messages across chats with Telescope |
 | `:e` | Reload this chat, the open thread, or the threads list |
 | `q` | Close Slack |
 
@@ -216,6 +221,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `K` | On a `File:` line, preview that file. Enter still downloads it |
 | `r` or `:e` | Reload this thread from Slack |
+| `<leader>fw` | Search messages across chats with Telescope |
 | `q` | Close Slack |
 
 #### Input Area (bottom pane)
@@ -223,6 +229,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 |-----|------|--------|
 | `<Ctrl-Enter>` | Insert | Send message |
 | `<Enter>` | Normal | Send message |
+| `<leader>fw` | Normal | Search messages across chats with Telescope |
 | `<Ctrl-o>` | Normal | Older chat |
 | `<Ctrl-i>` | Normal | Newer chat |
 | `i` | Normal | Start typing |

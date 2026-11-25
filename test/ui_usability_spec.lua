@@ -125,6 +125,64 @@ elif "conversations.replies" in text_argv and "C_QUIET" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100","subscribed":false,"last_read":"1600000009.000100","unread_count":0}]}'
 elif "conversations.history" in text_argv and "C_QUIET" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100"}]}'
+elif "search.messages" in text_argv:
+    query = slack_form("query")
+    if query == "rejected-scope":
+        body = '{"ok":false,"error":"missing_scope"}'
+    elif query == "notes deploy":
+        body = json.dumps({"ok": True, "messages": {"matches": [
+            {
+                "type": "message",
+                "user": "U_ZED",
+                "username": "zed",
+                "text": "ship the deploy notes tonight",
+                "ts": "1800000001.000100",
+                "channel": {"id": "C_SEARCH", "name": "searchlab"},
+            },
+            {
+                "type": "message",
+                "user": "U_ZED",
+                "username": "zed",
+                "text": "unrelated beta line",
+                "ts": "1800000003.000100",
+                "channel": {"id": "C_BETA", "name": "beta"},
+            },
+        ]}})
+    elif query == "reply billing":
+        body = json.dumps({"ok": True, "messages": {"matches": [
+            {
+                "type": "message",
+                "user": "U_QUINN",
+                "username": "mina",
+                "text": "the billing reply you wanted",
+                "ts": "1800000011.000200",
+                "thread_ts": "1800000010.000100",
+                "channel": {"id": "C_THREAD", "name": "billing"},
+                "permalink": "https://slack.example/archives/C_THREAD/p1?thread_ts=1800000010.000100&cid=C_THREAD",
+            },
+        ]}})
+    else:
+        body = '{"ok":true,"messages":{"matches":[]}}'
+elif "conversations.history" in text_argv and slack_form("channel") == "C_SEARCH":
+    if slack_form("latest") == "1800000001.000100" and slack_form("inclusive") == "true":
+        body = json.dumps({"ok": True, "messages": [
+            {"type": "message", "user": "U_ZED", "text": "ship the deploy notes tonight", "ts": "1800000001.000100"},
+            {"type": "message", "user": "U_ZED", "text": "older search context", "ts": "1800000000.000100"},
+        ]})
+    else:
+        body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"search channel without the hit","ts":"11.000"}]}'
+elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD":
+    if (
+        slack_form("ts") == "1800000010.000100"
+        and slack_form("latest") == "1800000011.000200"
+        and slack_form("inclusive") == "true"
+    ):
+        body = json.dumps({"ok": True, "messages": [
+            {"type": "message", "user": "U_ZED", "text": "billing thread started", "ts": "1800000010.000100", "thread_ts": "1800000010.000100"},
+            {"type": "message", "user": "U_QUINN", "text": "the billing reply you wanted", "ts": "1800000011.000200", "thread_ts": "1800000010.000100"},
+        ]})
+    else:
+        body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"billing thread started","ts":"1800000010.000100","thread_ts":"1800000010.000100"}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -134,6 +192,8 @@ vim.fn.setfperm(stub, 'rwxr-xr-x')
 vim.env.NVIM_SLACK_CURL_CALLS = call_dir
 vim.env.PATH = stub_dir .. ':' .. vim.env.PATH
 vim.env.SLACK_APP_TOKEN = dummy
+-- Space is the leader, so <leader>fw is the same chord as Telescope live grep.
+vim.g.mapleader = ' '
 
 vim.o.columns = 120
 vim.o.lines = 40
@@ -2368,6 +2428,368 @@ line('recent_threads_capped=true')
     end
   end
   line('threads_newest_first=true')
+end)()
+
+;(function()
+  vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
+  local telescope_root = scratch .. '/telescope-rtp'
+  vim.fn.mkdir(telescope_root .. '/lua/telescope/actions', 'p')
+
+  local function write_mod(rel, src)
+    vim.fn.writefile(vim.split(src, '\n', { plain = true }), telescope_root .. '/' .. rel)
+  end
+
+  write_mod('lua/telescope/init.lua', 'return {}\n')
+  write_mod('lua/telescope/pickers.lua', [[
+local pickers = {}
+
+local function merge(opts, defaults)
+  local result = {}
+  for k, v in pairs(defaults or {}) do
+    result[k] = v
+  end
+  for k, v in pairs(opts or {}) do
+    result[k] = v
+  end
+  return result
+end
+
+function pickers.new(opts, defaults)
+  local config = merge(opts, defaults)
+  local picker = { opts = config }
+  function picker:find()
+    if self.opts.attach_mappings then
+      local returned = self.opts.attach_mappings(0, function() end)
+      if returned == nil then
+        error('attach mappings must return a value')
+      end
+    end
+    pickers.last = self
+  end
+  function picker:refresh(finder)
+    self.refreshed = finder
+  end
+  return picker
+end
+
+return pickers
+]])
+  write_mod('lua/telescope/finders.lua', [[
+local finders = {}
+
+function finders.new_table(opts)
+  opts = opts or {}
+  local source = opts.results or {}
+  local maker = opts.entry_maker
+  local results = {}
+  for i, item in ipairs(source) do
+    local entry = maker and maker(item) or item
+    if entry then
+      entry.index = entry.index or i
+      results[#results + 1] = entry
+    end
+  end
+  return { results = results, close = function() end }
+end
+
+return finders
+]])
+  write_mod('lua/telescope/sorters.lua', [[
+local sorters = {}
+
+function sorters.empty()
+  return { name = 'empty' }
+end
+
+return sorters
+]])
+  write_mod('lua/telescope/actions/init.lua', [[
+local actions = {}
+
+actions.select_default = {}
+
+function actions.select_default:replace(fn)
+  actions.selected = fn
+end
+
+function actions.close() end
+
+return actions
+]])
+  write_mod('lua/telescope/actions/state.lua', [[
+local selected
+local M = {}
+
+function M.get_selected_entry()
+  return selected
+end
+
+function M.set_selected_entry(entry)
+  selected = entry
+end
+
+return M
+]])
+
+  vim.opt.runtimepath:prepend(telescope_root)
+  package.loaded['telescope'] = nil
+  package.loaded['telescope.pickers'] = nil
+  package.loaded['telescope.finders'] = nil
+  package.loaded['telescope.sorters'] = nil
+  package.loaded['telescope.actions'] = nil
+  package.loaded['telescope.actions.state'] = nil
+
+  local function fw_map(buf, mode)
+    local seen = {}
+    for _, item in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+      seen[#seen + 1] = item.lhs
+      if item.lhs == '<Space>fw' or item.lhs == ' fw' then
+        return item
+      end
+    end
+    return nil, seen
+  end
+
+  local panes = {
+    { buf = state.channels_buf, label = 'channel list' },
+    { buf = state.messages_buf, label = 'message pane' },
+    { buf = state.input_buf, label = 'composer' },
+  }
+  for _, pane in ipairs(panes) do
+    local map, seen = fw_map(pane.buf, 'n')
+    if not map then
+      fail(pane.label .. ' has no message search map: ' .. table.concat(seen, ', '))
+    end
+    for _, item in ipairs(vim.api.nvim_buf_get_keymap(pane.buf, 'i')) do
+      if item.lhs == '<Space>fw' or item.lhs == ' fw' then
+        fail(pane.label .. ' searches messages while typing')
+      end
+    end
+  end
+
+  local other = vim.api.nvim_create_buf(false, true)
+  local foreign = fw_map(other, 'n')
+  vim.api.nvim_buf_delete(other, { force = true })
+  if foreign then
+    fail('a non-slack buffer has a message search map')
+  end
+
+  local function press_search()
+    vim.api.nvim_set_current_win(state.messages_win)
+    local keys = vim.api.nvim_replace_termcodes('<Space>fw', true, false, true)
+    vim.api.nvim_feedkeys(keys, 'x', false)
+  end
+
+  local before_id = state.current_channel and state.current_channel.id
+  local before_mode = state.view_mode
+  local before_text = table.concat(chat_lines(), '\n')
+  if not before_id or before_id == 'C_SEARCH' or before_id == 'C_THREAD' then
+    fail('message search started on a result chat: ' .. tostring(before_id))
+  end
+
+  local seen = call_set()
+  press_search()
+  local pickers = require('telescope.pickers')
+  local picker = pickers.last
+  if not picker or type(picker.opts.on_input_filter_cb) ~= 'function' then
+    fail('space f w did not open the telescope picker')
+  end
+  if not picker.opts.sorter or picker.opts.sorter.name ~= 'empty' then
+    fail('message search filters slack hits with a fuzzy sorter')
+  end
+  if picker.opts.previewer ~= false then
+    fail('message search added its own preview')
+  end
+  local actions = require('telescope.actions')
+  if type(actions.selected) ~= 'function' then
+    fail('enter on a message search hit is not telescope select')
+  end
+
+  local function body_has(bodies, method, fragment)
+    for _, body in ipairs(bodies) do
+      if body:find(method, 1, true) and (not fragment or body:find(fragment, 1, true)) then
+        return body
+      end
+    end
+  end
+
+  local empty = picker.opts.on_input_filter_cb('')
+  if not empty or not empty.updated_finder or #empty.updated_finder.results ~= 0 then
+    fail('an empty prompt listed messages')
+  end
+  if body_has(new_calls(seen), 'search.messages') then
+    fail('an empty prompt searched slack')
+  end
+
+  local notices = {}
+  local real_notify = vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = tostring(msg)
+    return real_notify(msg, level)
+  end
+  picker.opts.on_input_filter_cb('rejected-scope')
+  vim.notify = real_notify
+  local rejected = false
+  for _, msg in ipairs(notices) do
+    if msg:find('missing_scope', 1, true) then
+      rejected = true
+    end
+  end
+  if not rejected then
+    fail('a rejected search was not reported: ' .. table.concat(notices, ' | '))
+  end
+  if not body_has(new_calls(seen), 'search.messages', 'query=rejected-scope') then
+    fail('a rejected search was not sent to slack')
+  end
+  if (state.current_channel and state.current_channel.id) ~= before_id or state.view_mode ~= before_mode then
+    fail('a rejected search changed the open chat')
+  end
+  if table.concat(chat_lines(), '\n') ~= before_text then
+    fail('a rejected search changed the chat on screen')
+  end
+
+  local listed = picker.opts.on_input_filter_cb('notes deploy')
+  local deploy_call = body_has(new_calls(seen), 'search.messages', 'query=notes%20deploy')
+  if not deploy_call then
+    fail('the prompt was not the slack search query')
+  end
+  local argv, stdin = deploy_call:match('ARGV\n(.-)\nSTDIN\n(.*)')
+  if not argv or not stdin or argv:find(dummy, 1, true) or not stdin:find(dummy, 1, true) then
+    fail('the search bearer was not kept on curl stdin')
+  end
+  if not listed or not listed.updated_finder then
+    fail('the prompt did not list slack matches')
+  end
+  local chosen
+  local shown = {}
+  for _, entry in ipairs(listed.updated_finder.results) do
+    local display = tostring(entry.display)
+    shown[#shown + 1] = display
+    if display:find('searchlab', 1, true) and display:find('ship the deploy notes tonight', 1, true) then
+      chosen = entry
+    end
+  end
+  if not chosen then
+    fail('the other chat was not listed with its message: ' .. table.concat(shown, ' | '))
+  end
+
+  local action_state = require('telescope.actions.state')
+  action_state.set_selected_entry(chosen)
+  actions.selected(0)
+  if not state.current_channel or state.current_channel.id ~= 'C_SEARCH' or state.view_mode ~= 'channel' then
+    fail('enter did not open the matching chat: ' .. tostring(state.view_mode) .. ' ' .. tostring(state.current_channel and state.current_channel.id))
+  end
+  local function visible_line(fragment)
+    local found
+    for i, text in ipairs(chat_lines()) do
+      if text:find(fragment, 1, true) then
+        found = i
+      end
+    end
+    if not found then
+      return nil
+    end
+    local span = vim.api.nvim_win_call(state.messages_win, function()
+      return { vim.fn.line('w0'), vim.fn.line('w$') }
+    end)
+    local top = span and span[1]
+    local bot = span and span[2]
+    if not top or not bot or found < top or found > bot then
+      return nil, top, bot
+    end
+    return found, top, bot
+  end
+  local shown_row, top, bot = visible_line('ship the deploy notes tonight')
+  if not shown_row then
+    fail('the matching message is not on screen: ' .. table.concat(chat_lines(), ' | ') .. ' window ' .. tostring(top) .. '-' .. tostring(bot))
+  end
+  if table.concat(chat_lines(), '\n') == before_text then
+    fail('enter left the previous chat on screen')
+  end
+  local history = body_has(new_calls(seen), 'conversations.history', 'C_SEARCH')
+  if not history or not history:find('latest=1800000001.000100', 1, true) or not history:find('inclusive=true', 1, true) then
+    fail('opening the hit did not load the window that contains it')
+  end
+
+  press_search()
+  picker = pickers.last
+  if not picker or type(picker.opts.on_input_filter_cb) ~= 'function' then
+    fail('the second search did not open telescope')
+  end
+  local thread_list = picker.opts.on_input_filter_cb('reply billing')
+  if not body_has(new_calls(seen), 'search.messages', 'query=reply%20billing') then
+    fail('the thread prompt was not the slack search query')
+  end
+  local reply_entry
+  local reply_shown = {}
+  local reply_rows = thread_list and thread_list.updated_finder and thread_list.updated_finder.results or {}
+  for _, entry in ipairs(reply_rows) do
+    local display = tostring(entry.display)
+    reply_shown[#reply_shown + 1] = display
+    if display:find('billing', 1, true) and display:find('the billing reply you wanted', 1, true) then
+      reply_entry = entry
+    end
+  end
+  if not reply_entry then
+    fail('the thread reply was not listed: ' .. table.concat(reply_shown, ' | '))
+  end
+  action_state.set_selected_entry(reply_entry)
+  actions.selected(0)
+  if state.view_mode ~= 'thread' or not state.current_channel or state.current_channel.id ~= 'C_THREAD' then
+    fail('enter on a reply did not open that thread: ' .. tostring(state.view_mode) .. ' ' .. tostring(state.current_channel and state.current_channel.id))
+  end
+  local parent_ts = state.thread_parent and (state.thread_parent.thread_ts or state.thread_parent.ts)
+  if parent_ts ~= '1800000010.000100' then
+    fail('the reply opened the wrong thread: ' .. tostring(parent_ts))
+  end
+  local reply_row, reply_top, reply_bot = visible_line('the billing reply you wanted')
+  if not reply_row then
+    fail('the thread reply is not on screen: ' .. table.concat(chat_lines(), ' | ') .. ' window ' .. tostring(reply_top) .. '-' .. tostring(reply_bot))
+  end
+  if table.concat(chat_lines(), '\n'):find('ship the deploy notes tonight', 1, true) then
+    fail('the previous chat stayed on screen')
+  end
+  local replies_call = body_has(new_calls(seen), 'conversations.replies', 'C_THREAD')
+  if not replies_call or not replies_call:find('latest=1800000011.000200', 1, true) or not replies_call:find('inclusive=true', 1, true) then
+    fail('opening the reply did not load that reply')
+  end
+
+  local removed = call_set()
+  vim.opt.runtimepath:remove(telescope_root)
+  for _, name in ipairs({
+    'telescope',
+    'telescope.pickers',
+    'telescope.finders',
+    'telescope.sorters',
+    'telescope.actions',
+    'telescope.actions.state',
+  }) do
+    package.loaded[name] = nil
+  end
+  notices = {}
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = tostring(msg)
+    return real_notify(msg, level)
+  end
+  local missing_ok, missing_err = pcall(press_search)
+  vim.notify = real_notify
+  if not missing_ok then
+    fail('message search without telescope raised an error: ' .. tostring(missing_err))
+  end
+  local said = false
+  for _, msg in ipairs(notices) do
+    if msg:find('Telescope', 1, true) and msg:find('required', 1, true) then
+      said = true
+    end
+  end
+  if not said then
+    fail('message search without telescope did not say it is required: ' .. table.concat(notices, ' | '))
+  end
+  if body_has(new_calls(removed), 'search.messages') then
+    fail('message search without telescope still searched slack')
+  end
+
+  line('message_search=true')
 end)()
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do

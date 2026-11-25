@@ -192,6 +192,17 @@ local function map_chat_jumps(buf)
   end, opts)
 end
 
+local function map_message_search(buf)
+  if not buf then
+    return
+  end
+  -- Same chord as Telescope live grep. Buffer-local, so code search outside
+  -- Slack is unchanged. Insert mode is left alone so the composer can type.
+  vim.keymap.set('n', '<leader>fw', function()
+    require('nvim-slack.ui.search').open()
+  end, { buffer = buf, silent = true })
+end
+
 -- Setup channel list buffer
 function M.setup_channel_buffer()
   local buf = state.channels_buf
@@ -230,6 +241,7 @@ function M.setup_channel_buffer()
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   map_chat_jumps(buf)
+  map_message_search(buf)
   M.reload_on_edit(buf, 'channels')
 end
 
@@ -343,6 +355,7 @@ function M.setup_message_buffer()
     vim.keymap.set('n', key, function() M.begin_message_edit(how) end, opts)
   end
   map_chat_jumps(buf)
+  map_message_search(buf)
 end
 
 -- Setup input buffer
@@ -385,6 +398,7 @@ function M.setup_input_buffer()
   vim.keymap.set('i', '<C-Enter>', function() M.send_message() end, opts)
   vim.keymap.set('n', '<CR>', function() M.send_message() end, opts)
   map_chat_jumps(buf)
+  map_message_search(buf)
   require('nvim-slack.ui.mentions').attach(buf)
   M.reload_on_edit(buf, 'input')
 end
@@ -994,7 +1008,7 @@ local function step_back_chat()
   remember_chat()
 end
 
-local function activate_channel(channel)
+local function activate_channel(channel, opts)
   state.current_channel = channel
   state.view_mode = 'channel'
   state.thread_parent = nil
@@ -1003,11 +1017,11 @@ local function activate_channel(channel)
   state.is_thread_reply = false
   state.selected_message = nil
   state.follow_bottom = true
-  M.refresh_messages()
+  M.refresh_messages(opts)
   M.update_location_bar()
 end
 
-local function activate_thread(channel, parent, origin)
+local function activate_thread(channel, parent, origin, opts)
   state.current_channel = channel
   state.thread_origin = origin or 'channel'
   state.thread_parent = parent
@@ -1019,7 +1033,78 @@ local function activate_thread(channel, parent, origin)
   state.mark_thread_on_load = true
   state.view_mode = 'thread'
   M.stop_thread_scan()
-  M.refresh_thread({ force = true })
+  local refresh = { force = true }
+  if type(opts) == 'table' then
+    refresh.latest = opts.latest
+    refresh.inclusive = opts.inclusive
+    refresh.limit = opts.limit
+  end
+  M.refresh_thread(refresh)
+end
+
+local function search_channel(match)
+  local raw = type(match.channel) == 'table' and match.channel or {}
+  local id = raw.id or match.channel_id
+  if type(id) ~= 'string' or id == '' then
+    return nil
+  end
+  for _, item in ipairs(state.channels or {}) do
+    if item.id == id then
+      return item
+    end
+  end
+  return {
+    id = id,
+    name = raw.name,
+    is_im = raw.is_im,
+    is_mpim = raw.is_mpim,
+    is_channel = raw.is_channel,
+    user = raw.user,
+  }
+end
+
+-- A reply carries a parent timestamp that is not its own. The permalink is
+-- the same fact when Slack omits thread_ts.
+local function search_reply_parent(match)
+  local ts = match.ts and tostring(match.ts) or ''
+  local thread_ts = match.thread_ts and tostring(match.thread_ts) or ''
+  if thread_ts ~= '' and thread_ts ~= ts then
+    return thread_ts
+  end
+  local link = type(match.permalink) == 'string' and match.permalink or ''
+  local from_link = link:match('[?&]thread_ts=([%d%.]+)')
+  if from_link and from_link ~= ts then
+    return from_link
+  end
+end
+
+function M.open_search_hit(match)
+  if type(match) ~= 'table' then
+    return
+  end
+  local channel = search_channel(match)
+  if not channel then
+    vim.notify('That message is not in a chat', vim.log.levels.WARN)
+    return
+  end
+  M.stop_thread_scan()
+  local ts = match.ts and tostring(match.ts) or nil
+  local parent_ts = search_reply_parent(match)
+  -- The latest page would miss an older hit. End the window on this timestamp
+  -- so the match is the last line and the chat scrolls to it.
+  local window = { force = true, latest = ts, inclusive = true }
+  if parent_ts then
+    local origin = state.view_mode == 'threads' and 'threads' or 'channel'
+    activate_thread(channel, {
+      ts = parent_ts,
+      thread_ts = parent_ts,
+      text = match.text,
+      user = match.user,
+    }, origin, window)
+  else
+    activate_channel(channel, window)
+  end
+  remember_chat()
 end
 
 local function show_chat(place)
@@ -1481,7 +1566,12 @@ function M.refresh_messages(opts)
       return
     end
     M.render_messages({ ignore_edits = opts.force })
-  end)
+  end, {
+    latest = opts.latest,
+    oldest = opts.oldest,
+    inclusive = opts.inclusive,
+    limit = opts.limit,
+  })
 end
 
 -- Refresh the open thread. Same skip rule as refresh_messages, for replies.
@@ -1527,7 +1617,12 @@ function M.refresh_thread(opts)
       require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
     end
     M.render_thread({ ignore_edits = opts.force })
-  end)
+  end, {
+    latest = opts.latest,
+    oldest = opts.oldest,
+    inclusive = opts.inclusive,
+    limit = opts.limit,
+  })
 end
 
 local function saved_message_view()
