@@ -1622,7 +1622,7 @@ function M.refresh_messages(opts)
     if state.view_mode == 'threads' then
       return
     end
-    M.render_messages({ ignore_edits = opts.force })
+    M.render_messages({ ignore_edits = opts.force, scroll_bottom = opts.scroll_bottom })
   end, {
     latest = opts.latest,
     oldest = opts.oldest,
@@ -1679,7 +1679,7 @@ function M.refresh_thread(opts)
       state.mark_thread_on_load = false
       require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
     end
-    M.render_thread({ ignore_edits = opts.force })
+    M.render_thread({ ignore_edits = opts.force, scroll_bottom = opts.scroll_bottom })
   end, {
     latest = opts.latest,
     oldest = opts.oldest,
@@ -1991,7 +1991,12 @@ function M.render_messages(opts)
     restore_message_view(opts.view)
   elseif opts.preserve_view then
     restore_message_view(saved)
-  elseif state.follow_bottom ~= false then
+  elseif opts.scroll_bottom or state.follow_bottom ~= false then
+    -- A message you just sent should be on screen even if the cursor was
+    -- reading higher up in a full pane.
+    if opts.scroll_bottom then
+      state.follow_bottom = true
+    end
     M.scroll_messages_bottom()
   else
     restore_message_view(saved)
@@ -2029,10 +2034,18 @@ end
 
 function M.scroll_messages_bottom()
   local win = state.messages_win
-  if win and vim.api.nvim_win_is_valid(win) then
-    local line_count = vim.api.nvim_buf_line_count(state.messages_buf)
-    vim.api.nvim_win_set_cursor(win, { line_count, 0 })
+  local buf = state.messages_buf
+  if not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
   end
+  local line_count = vim.api.nvim_buf_line_count(buf)
+  if line_count < 1 then
+    return
+  end
+  -- Column at the end of the line so a wrapped last row is in the window,
+  -- including when the composer is the current window.
+  local text = vim.api.nvim_buf_get_lines(buf, line_count - 1, line_count, false)[1] or ''
+  pcall(vim.api.nvim_win_set_cursor, win, { line_count, #text })
 end
 
 function M.paint_input_prompt()
@@ -2604,7 +2617,10 @@ function M.render_thread(opts)
 
   if opts.preserve_view then
     restore_message_view(saved)
-  elseif state.follow_bottom ~= false then
+  elseif opts.scroll_bottom or state.follow_bottom ~= false then
+    if opts.scroll_bottom then
+      state.follow_bottom = true
+    end
     M.scroll_messages_bottom()
   else
     restore_message_view(saved)
@@ -2728,10 +2744,12 @@ function M.send_message()
     state.is_thread_reply = false
 
     -- The sent message is newer than the cached cursor, so fetch again.
+    -- Land on it. A full pane was keeping the old viewport.
+    state.follow_bottom = true
     if state.view_mode == 'thread' then
-      M.refresh_thread({ force = true })
+      M.refresh_thread({ force = true, scroll_bottom = true })
     else
-      M.refresh_messages({ force = true })
+      M.refresh_messages({ force = true, scroll_bottom = true })
     end
   end
 

@@ -227,6 +227,11 @@ elif "files.completeUploadExternal" in text_argv:
         body = '{"ok":false,"error":"missing_scope"}'
     else:
         body = '{"ok":true,"files":[]}'
+elif "conversations.history" in text_argv and slack_form("channel") == "C_SCROLL":
+    msgs = []
+    for i in range(40, 0, -1):
+        msgs.append({"type": "message", "user": "U_ZED", "text": "scroll line %d" % i, "ts": "%d.000" % i})
+    body = json.dumps({"ok": True, "has_more": False, "messages": msgs})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -3332,6 +3337,57 @@ end)()
     vim.env.WAYLAND_DISPLAY = saved_wayland
   end
   line('image_paste=true')
+end)()
+
+-- Sending from the composer scrolls a full chat to the new message.
+;(function()
+  local function botline()
+    local bot
+    vim.api.nvim_win_call(state.messages_win, function()
+      bot = vim.fn.line('w$')
+    end)
+    return bot
+  end
+
+  state.current_channel = { id = 'C_SCROLL', name = 'scroll' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_ts = nil
+  state.thread_origin = nil
+  state.follow_bottom = false
+  ui.refresh_messages({ force = true })
+  local last = vim.api.nvim_buf_line_count(state.messages_buf)
+  vim.api.nvim_set_current_win(state.input_win)
+  vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
+  vim.api.nvim_win_call(state.messages_win, function()
+    vim.fn.winrestview({ topline = 1, lnum = 1 })
+  end)
+  state.follow_bottom = false
+  ui.render_messages({ ignore_edits = true })
+  if botline() >= last then
+    fail('the scroll fixture fit on one screen: ' .. botline() .. ' of ' .. last)
+  end
+  if vim.api.nvim_win_get_cursor(state.messages_win)[1] ~= 1 then
+    fail('the chat did not stay at the top before send')
+  end
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'sent from the composer' })
+  vim.api.nvim_set_current_win(state.input_win)
+  vim.cmd('stopinsert')
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<CR>', true, false, true), 'x', false)
+  last = vim.api.nvim_buf_line_count(state.messages_buf)
+  local cursor = vim.api.nvim_win_get_cursor(state.messages_win)[1]
+  local bot = botline()
+  if cursor ~= last or bot < last then
+    fail('sending did not scroll the chat to the end: cursor ' .. cursor .. ' bot ' .. bot .. ' last ' .. last)
+  end
+  if vim.api.nvim_get_current_win() ~= state.input_win then
+    fail('sending left the composer')
+  end
+  local shown = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  if not shown:find('scroll line 40', 1, true) then
+    fail('the full chat was not reloaded after send')
+  end
+  line('send_scrolls=true')
 end)()
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
