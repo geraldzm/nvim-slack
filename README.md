@@ -82,9 +82,10 @@ This tells Slack what your app can do as you.
 - `reactions:read` - See emoji reactions
 - `reactions:write` - Add emoji reactions
 - `files:read` - See files shared with you and download them
+- `files:write` - Upload a clipboard image with a message
 - `search:read` - Search messages across chats
 
-Adding `files:read` to an app that is already installed requires reinstalling it to the workspace. Adding `search:read` requires the same reinstall.
+Adding `files:read` to an app that is already installed requires reinstalling it to the workspace. Adding `search:read` or `files:write` requires the same reinstall.
 
 ### Step 3: Install App to Workspace
 
@@ -228,6 +229,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | Key | Mode | Action |
 |-----|------|--------|
 | `<Ctrl-Enter>` | Insert | Send message |
+| `<Ctrl-v>` | Insert | Paste a clipboard image as `[Image #1]`. The next image is `[Image #2]`. Text pastes as text |
 | `<Enter>` | Normal | Send message |
 | `<leader>fw` | Normal | Search messages across chats with Telescope |
 | `<Ctrl-o>` | Normal | Older chat |
@@ -238,6 +240,8 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `@` | Insert | Mention someone by name |
 
 Type `@` and pick a person from the completion menu (the same keys you use for other completions). The composer shows `@name`. The sent message notifies that person. `@here`, `@channel`, and `@everyone` are in the list too.
+
+In the composer, `<Ctrl-v>` pastes an image from the clipboard as `[Image #1]`, and the next paste in that draft is `[Image #2]`. Sending uploads every image whose token is still in the draft and delivers those files with the typed text. The tokens are not part of the message. A thread reply delivers the files in that thread. Clipboard text, when there is no image, pastes as text. The upload needs the `files:write` user scope. An app that is already installed has to be reinstalled after that scope is added.
 
 #### Global Commands
 | Command | Action |

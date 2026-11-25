@@ -397,6 +397,10 @@ function M.setup_input_buffer()
   local opts = { buffer = buf, silent = true }
   vim.keymap.set('i', '<C-Enter>', function() M.send_message() end, opts)
   vim.keymap.set('n', '<CR>', function() M.send_message() end, opts)
+  -- Literal text, so [Image #1] is inserted and not read as keys.
+  vim.keymap.set('i', '<C-v>', function()
+    return require('nvim-slack.ui.paste').take()
+  end, { buffer = buf, silent = true, expr = true, replace_keycodes = false })
   map_chat_jumps(buf)
   map_message_search(buf)
   require('nvim-slack.ui.mentions').attach(buf)
@@ -2691,8 +2695,9 @@ function M.send_message()
     return
   end
   local text = require('nvim-slack.ui.mentions').expand(state.input_buf)
-
-  if text == '' then
+  local paste = require('nvim-slack.ui.paste')
+  local comment, images = paste.outgoing(text)
+  if comment == '' and #images == 0 then
     return
   end
 
@@ -2708,15 +2713,13 @@ function M.send_message()
     options.thread_ts = state.thread_parent.thread_ts or state.thread_parent.ts
   end
 
-  chat.post_message(state.current_channel.id, text, function(_, error)
+  local function sent(_, error)
     if error then
       vim.notify('Failed to send message: ' .. error, vim.log.levels.ERROR)
       return
     end
 
-    -- Message sent successfully
-
-    -- Clear input and thread state
+    paste.reset()
     if state.input_buf and vim.api.nvim_buf_is_valid(state.input_buf) then
       vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
       M.paint_input_prompt()
@@ -2730,7 +2733,14 @@ function M.send_message()
     else
       M.refresh_messages({ force = true })
     end
-  end, options)
+  end
+
+  if #images > 0 then
+    require('nvim-slack.api.files').upload(state.current_channel.id, comment, images, sent, options)
+    return
+  end
+
+  chat.post_message(state.current_channel.id, comment, sent, options)
 end
 
 -- Colors follow the active colorscheme. Fallbacks are the pastelbeans hues

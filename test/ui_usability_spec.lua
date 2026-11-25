@@ -37,7 +37,7 @@ vim.fn.mkdir(call_dir, 'p')
 local stub = stub_dir .. '/curl'
 local stub_src = [[
 #!/usr/bin/python3
-import json, os, sys, time, urllib.parse
+import json, os, sys, time, urllib.parse, base64
 call_dir = os.environ["NVIM_SLACK_CURL_CALLS"]
 os.makedirs(call_dir, exist_ok=True)
 argv = open("/proc/self/cmdline", "rb").read().split(b"\0")
@@ -45,7 +45,8 @@ stdin = sys.stdin.buffer.read()
 text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
 text_stdin = stdin.decode("utf-8", "replace")
 # Two downloads can start together. A shared counter would drop one of them.
-body = ("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\n").encode("utf-8", "replace")
+raw_b64 = base64.b64encode(stdin).decode("ascii")
+body = ("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\nB64\n" + raw_b64 + "\n").encode("utf-8", "replace")
 for seq in range(1000):
     path = os.path.join(call_dir, "call-%d-%d-%d.txt" % (os.getpid(), time.time_ns(), seq))
     try:
@@ -207,6 +208,25 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
         else:
             page = replies[:99]
         body = json.dumps({"ok": True, "messages": [parent] + page})
+elif "files.slack.com/upload" in text_argv:
+    body = "OK"
+elif "files.getUploadURLExternal" in text_argv:
+    name = slack_form("filename") or "image"
+    length = slack_form("length")
+    safe = "".join(ch if ch.isalnum() else "_" for ch in name)
+    if length == "" or length == "0":
+        body = '{"ok":false,"error":"invalid_arguments"}'
+    else:
+        body = json.dumps({
+            "ok": True,
+            "upload_url": "https://files.slack.com/upload/v1/" + safe,
+            "file_id": "F_" + safe,
+        })
+elif "files.completeUploadExternal" in text_argv:
+    if "reject-upload" in slack_form("initial_comment"):
+        body = '{"ok":false,"error":"missing_scope"}'
+    else:
+        body = '{"ok":true,"files":[]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2878,6 +2898,377 @@ return M
   end
 
   line('message_search=true')
+end)()
+
+;(function()
+  local png_b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  local png = vim.base64.decode(png_b64)
+  if type(png) ~= 'string' or #png < 8 or png:sub(1, 4) ~= '\137PNG' then
+    fail('the spec image did not decode')
+  end
+
+  local clip_script = table.concat({
+    '#!/usr/bin/python3',
+    'import os, sys, base64',
+    'mode = os.environ.get("NVIM_SLACK_CLIPBOARD", "")',
+    'png = base64.b64decode("' .. png_b64 .. '")',
+    'args = sys.argv[1:]',
+    'joined = " ".join(args)',
+    'if mode == "text":',
+    '    if "--list-types" in args:',
+    '        sys.stdout.write("text/plain\\n")',
+    '        raise SystemExit(0)',
+    '    if "image/" in joined:',
+    '        raise SystemExit(1)',
+    '    sys.stdout.write(os.environ.get("NVIM_SLACK_CLIP_TEXT", "pasted words"))',
+    '    raise SystemExit(0)',
+    'if mode != "image":',
+    '    raise SystemExit(1)',
+    'if "--list-types" in args:',
+    '    sys.stdout.write("image/png\\n")',
+    '    raise SystemExit(0)',
+    'if "-t" in args and "image/png" in joined:',
+    '    sys.stdout.buffer.write(png)',
+    '    raise SystemExit(0)',
+    'raise SystemExit(1)',
+    '',
+  }, '\n')
+  local clip_path = stub_dir .. '/wl-paste'
+  vim.fn.writefile(vim.split(clip_script, '\n', { plain = true }), clip_path)
+  vim.fn.setfperm(clip_path, 'rwxr-xr-x')
+  local saved_wayland = vim.env.WAYLAND_DISPLAY
+  vim.env.WAYLAND_DISPLAY = 'spec'
+
+  local function draft()
+    return table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), '\n')
+  end
+
+  local function composer_keys(keys)
+    vim.api.nvim_set_current_win(state.input_win)
+    vim.cmd('stopinsert')
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'x', false)
+  end
+
+  local function mapped_cv(buf, mode)
+    for _, item in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+      if item.lhs == '<C-V>' or item.lhs == '<C-v>' then
+        return true
+      end
+    end
+    return false
+  end
+
+  if not mapped_cv(state.input_buf, 'i') then
+    fail('the composer has no insert-mode ctrl-v paste')
+  end
+  if mapped_cv(state.input_buf, 'n') then
+    fail('the composer pastes images in normal mode')
+  end
+  if mapped_cv(state.messages_buf, 'i') or mapped_cv(state.channels_buf, 'i') then
+    fail('ctrl-v paste is set outside the composer')
+  end
+  local other = vim.api.nvim_create_buf(false, true)
+  local foreign = mapped_cv(other, 'i')
+  vim.api.nvim_buf_delete(other, { force = true })
+  if foreign then
+    fail('a non-slack buffer has an insert-mode ctrl-v paste')
+  end
+
+  local function split_call(body)
+    local at = body:find('\nSTDIN\n', 1, true)
+    if not at then
+      return '', ''
+    end
+    local argv = body:sub(1, at - 1):gsub('^ARGV\n', '')
+    local rest = body:sub(at + 7)
+    local b64at = rest:find('\nB64\n', 1, true)
+    local stdin = b64at and rest:sub(1, b64at - 1) or rest
+    return argv, stdin
+  end
+
+  local function b64_payload(body)
+    local at = body:find('\nB64\n', 1, true)
+    if not at then
+      return ''
+    end
+    local raw = body:sub(at + 5):match('^([A-Za-z0-9+/=]+)') or ''
+    local decoded = vim.base64.decode(raw)
+    if type(decoded) ~= 'string' then
+      return ''
+    end
+    return decoded
+  end
+
+  local function url_decode(value)
+    return (value:gsub('+', ' '):gsub('%%(%x%x)', function(hex)
+      return string.char(tonumber(hex, 16))
+    end))
+  end
+
+  local function form_value(body, name)
+    local argv = split_call(body)
+    local data
+    local lines = vim.split(argv, '\n', { plain = true })
+    for i, arg in ipairs(lines) do
+      if arg == '-d' and lines[i + 1] then
+        data = lines[i + 1]
+        break
+      end
+    end
+    if not data then
+      return ''
+    end
+    for pair in data:gmatch('[^&]+') do
+      local key, value = pair:match('^([^=]+)=(.*)$')
+      if key == name and value then
+        return url_decode(value)
+      end
+    end
+    return ''
+  end
+
+  local function select_calls(bodies, fragment)
+    local found = {}
+    for _, body in ipairs(bodies) do
+      if body:find(fragment, 1, true) then
+        found[#found + 1] = body
+      end
+    end
+    return found
+  end
+
+  local function bearer_on_stdin(body, label)
+    local argv, stdin = split_call(body)
+    if argv:find(dummy, 1, true) or not stdin:find(dummy, 1, true) then
+      fail(label .. ' bearer was not kept on curl stdin')
+    end
+  end
+
+  local function no_upload(bodies, label)
+    local blob = table.concat(bodies, '\n')
+    if blob:find('files.getUploadURLExternal', 1, true)
+        or blob:find('files.completeUploadExternal', 1, true)
+        or blob:find('files.slack.com/upload', 1, true) then
+      fail(label)
+    end
+  end
+
+  state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_ts = nil
+  state.thread_origin = nil
+  vim.api.nvim_set_current_win(state.input_win)
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'stay' })
+  vim.env.NVIM_SLACK_CLIPBOARD = 'empty'
+  local seen = call_set()
+  composer_keys('i<C-v><Esc>')
+  if draft() ~= 'stay' then
+    fail('an empty clipboard changed the draft: ' .. draft())
+  end
+  no_upload(new_calls(seen), 'an empty clipboard uploaded')
+
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  vim.env.NVIM_SLACK_CLIPBOARD = 'text'
+  vim.env.NVIM_SLACK_CLIP_TEXT = 'pasted words'
+  seen = call_set()
+  composer_keys('i<C-v><Esc>')
+  if draft() ~= 'pasted words' then
+    fail('clipboard text was not pasted: ' .. draft())
+  end
+  no_upload(new_calls(seen), 'clipboard text uploaded')
+
+  vim.env.NVIM_SLACK_CLIPBOARD = 'image'
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'hello world' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 6 })
+  composer_keys('i<C-v><C-v><Esc>')
+  local pasted = draft()
+  if pasted ~= 'hello [Image #1][Image #2]world' then
+    fail('image pastes did not land at the cursor: ' .. pasted)
+  end
+  if pasted:find('/', 1, true) then
+    fail('the draft shows a file path: ' .. pasted)
+  end
+
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'ship the notes [Image #1][Image #2]' })
+  seen = call_set()
+  composer_keys('<CR>')
+  if draft() ~= '' then
+    fail('a sent draft stayed in the composer: ' .. draft())
+  end
+  local sent = new_calls(seen)
+  local uploads = select_calls(sent, 'files.getUploadURLExternal')
+  local posts = select_calls(sent, 'files.slack.com/upload')
+  local completes = select_calls(sent, 'files.completeUploadExternal')
+  local posted_text = select_calls(sent, 'chat.postMessage')
+  if #uploads ~= 2 or #posts ~= 2 or #completes ~= 1 then
+    fail('sending did not upload both images: ' .. #uploads .. ' ' .. #posts .. ' ' .. #completes)
+  end
+  if #posted_text ~= 0 then
+    fail('the text was posted again without the files')
+  end
+  local names = {}
+  for _, body in ipairs(uploads) do
+    bearer_on_stdin(body, 'getUploadURLExternal')
+    names[form_value(body, 'filename')] = form_value(body, 'length')
+  end
+  if names['image-1.png'] ~= tostring(#png) or names['image-2.png'] ~= tostring(#png) then
+    fail('upload filenames or lengths were wrong')
+  end
+  for _, body in ipairs(posts) do
+    local argv = split_call(body)
+    if argv:find(dummy, 1, true) or b64_payload(body) ~= png then
+      fail('the image bytes were not posted on curl stdin')
+    end
+  end
+  local complete = completes[1]
+  bearer_on_stdin(complete, 'completeUploadExternal')
+  if form_value(complete, 'initial_comment') ~= 'ship the notes' then
+    fail('the typed text was not sent with the files: ' .. form_value(complete, 'initial_comment'))
+  end
+  if form_value(complete, 'initial_comment'):find('[Image #', 1, true) then
+    fail('the image token was sent as the message text')
+  end
+  if form_value(complete, 'channel_id') ~= 'C_ALPHA' or form_value(complete, 'thread_ts') ~= '' then
+    fail('the files were not completed into the open channel')
+  end
+  local files = vim.json.decode(form_value(complete, 'files'))
+  if type(files) ~= 'table' or #files ~= 2 then
+    fail('both images were not completed')
+  end
+  local titles = {}
+  for _, file in ipairs(files) do
+    titles[file.title] = file.id
+  end
+  if titles['image-1.png'] ~= 'F_image_1_png' or titles['image-2.png'] ~= 'F_image_2_png' then
+    fail('completed files did not match the uploads')
+  end
+
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><Esc>')
+  if draft() ~= '[Image #1]' then
+    fail('the next draft did not start again at image 1: ' .. draft())
+  end
+  seen = call_set()
+  composer_keys('<CR>')
+  if draft() ~= '' then
+    fail('an image-only draft stayed in the composer: ' .. draft())
+  end
+  sent = new_calls(seen)
+  uploads = select_calls(sent, 'files.getUploadURLExternal')
+  completes = select_calls(sent, 'files.completeUploadExternal')
+  if #uploads ~= 1 or #completes ~= 1 or #select_calls(sent, 'chat.postMessage') ~= 0 then
+    fail('an image-only draft did not upload by itself')
+  end
+  if form_value(uploads[1], 'filename') ~= 'image-1.png' then
+    fail('an image-only draft reused an old number')
+  end
+  if form_value(completes[1], 'initial_comment') ~= '' then
+    fail('an image-only draft sent message text')
+  end
+
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><C-v><Esc>')
+  if draft() ~= '[Image #1][Image #2]' then
+    fail('two images were not numbered: ' .. draft())
+  end
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'keep [Image #1]' })
+  seen = call_set()
+  composer_keys('<CR>')
+  sent = new_calls(seen)
+  uploads = select_calls(sent, 'files.getUploadURLExternal')
+  if #uploads ~= 1 or form_value(uploads[1], 'filename') ~= 'image-1.png' then
+    fail('a deleted image token was still uploaded')
+  end
+  if #select_calls(sent, 'files.slack.com/upload') ~= 1 then
+    fail('a deleted image was still posted')
+  end
+  if draft() ~= '' then
+    fail('dropping one image did not send the other')
+  end
+
+  state.view_mode = 'thread'
+  state.thread_parent = { ts = '4.000', thread_ts = '4.000', user = 'U_ZED', text = 'parent' }
+  state.thread_ts = nil
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><Esc>')
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'in thread [Image #1]' })
+  seen = call_set()
+  composer_keys('<CR>')
+  sent = new_calls(seen)
+  completes = select_calls(sent, 'files.completeUploadExternal')
+  if #completes ~= 1 then
+    fail('a thread draft did not upload')
+  end
+  if form_value(completes[1], 'thread_ts') ~= '4.000' or form_value(completes[1], 'channel_id') ~= 'C_ALPHA' then
+    fail('a thread draft was not completed into the thread: ' .. form_value(completes[1], 'thread_ts'))
+  end
+  if form_value(completes[1], 'initial_comment') ~= 'in thread' then
+    fail('a thread draft dropped the typed text: ' .. form_value(completes[1], 'initial_comment'))
+  end
+  if #select_calls(sent, 'chat.postMessage') ~= 0 then
+    fail('a thread draft also posted the text alone')
+  end
+  if draft() ~= '' then
+    fail('a sent thread draft stayed in the composer')
+  end
+
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_ts = nil
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { '' })
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
+  composer_keys('i<C-v><Esc>')
+  vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'keep reject-upload [Image #1]' })
+  local kept = draft()
+  local notices = {}
+  local real_notify = vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = tostring(msg)
+    return real_notify(msg, level)
+  end
+  seen = call_set()
+  composer_keys('<CR>')
+  vim.notify = real_notify
+  if draft() ~= kept then
+    fail('a rejected upload changed the draft: ' .. draft())
+  end
+  local said = false
+  for _, msg in ipairs(notices) do
+    if msg:find('missing_scope', 1, true) then
+      said = true
+    end
+  end
+  if not said then
+    fail('a rejected upload was not reported: ' .. table.concat(notices, ' | '))
+  end
+  sent = new_calls(seen)
+  if #select_calls(sent, 'chat.postMessage') ~= 0 then
+    fail('a rejected upload still posted the text')
+  end
+  if #select_calls(sent, 'files.completeUploadExternal') ~= 1 then
+    fail('a rejected upload did not reach slack')
+  end
+  vim.api.nvim_win_set_cursor(state.input_win, { 1, #draft() })
+  composer_keys('a<C-v><Esc>')
+  if not draft():find('[Image #2]', 1, true) or not draft():find('[Image #1]', 1, true) then
+    fail('a rejected upload reset the image numbers: ' .. draft())
+  end
+  if not draft():find('keep reject-upload', 1, true) then
+    fail('numbering the next image dropped the draft: ' .. draft())
+  end
+
+  vim.env.NVIM_SLACK_CLIPBOARD = nil
+  if saved_wayland == nil then
+    vim.env.WAYLAND_DISPLAY = nil
+  else
+    vim.env.WAYLAND_DISPLAY = saved_wayland
+  end
+  line('image_paste=true')
 end)()
 
 for _, call in ipairs(vim.fn.readdir(call_dir)) do

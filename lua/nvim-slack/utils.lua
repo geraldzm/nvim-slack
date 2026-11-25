@@ -163,6 +163,37 @@ function M.curl_async(opts)
   end
 end
 
+-- POST raw bytes to an https URL. The body stays on curl stdin. This request
+-- has no Slack bearer: the upload URL from files.getUploadURLExternal is
+-- already authenticated. vim.fn.system drops NUL bytes, and a PNG has them,
+-- so the bytes go through vim.system.
+function M.post_binary(url, bytes)
+  if type(url) ~= 'string' or not url:match('^https://') or url:find('[\r\n]', 1) then
+    return nil, 'Upload URL was rejected'
+  end
+  if type(bytes) ~= 'string' or bytes == '' then
+    return nil, 'Nothing to upload'
+  end
+  if not vim.system then
+    return nil, 'Neovim 0.10 or newer is required to upload an image'
+  end
+  local result = vim.system({
+    'curl', '-s', '-w', '\n%{http_code}',
+    '-X', 'POST',
+    '--data-binary', '@-',
+    url,
+  }, { stdin = bytes, text = false }):wait()
+  if (result.code or 1) ~= 0 then
+    return nil, 'curl failed with exit code: ' .. tostring(result.code)
+  end
+  local out = result.stdout or ''
+  local status = tonumber(out:match('\n(%d%d%d)%s*$') or out:match('^(%d%d%d)%s*$')) or 0
+  if status ~= 200 then
+    return nil, 'HTTP error: ' .. status
+  end
+  return true
+end
+
 -- Format timestamp
 function M.format_timestamp(timestamp, format)
   format = format or '%d/%m/%y %H:%M'
