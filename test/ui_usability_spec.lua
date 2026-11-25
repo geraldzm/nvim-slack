@@ -1185,6 +1185,370 @@ if ui.download_files_in_range(text_row, text_row, { dir = picked }) then
 end
 line('file_download=true')
 
+-- The spec chunk is already at Lua's local limit, so this block is its own function.
+;(function()
+local image_exts = {
+  'pdf', 'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'tiff', 'tif', 'heic', 'avif',
+  'mp4', 'mov', 'avi', 'mkv', 'webm',
+}
+local doc_exts = {
+  'md', 'markdown', 'html', 'htm', 'norg', 'tsx', 'js', 'javascript', 'css',
+  'vue', 'svelte', 'scss', 'tex', 'latex', 'typ', 'typst',
+}
+for _, ext in ipairs(image_exts) do
+  if files_ui.preview_kind('pic.' .. ext) ~= 'image' or files_ui.preview_extension('pic.' .. ext) ~= ext then
+    fail('preview list missed image ' .. ext)
+  end
+end
+for _, ext in ipairs(doc_exts) do
+  if files_ui.preview_kind('notes.' .. ext) ~= 'document' or files_ui.preview_extension('notes.' .. ext) ~= ext then
+    fail('preview list missed document ' .. ext)
+  end
+end
+if files_ui.preview_kind('Photo.PNG') ~= 'image' or files_ui.preview_kind('Notes.MD') ~= 'document' then
+  fail('preview extension check is case sensitive')
+end
+if files_ui.preview_kind('bundle.zip') or files_ui.preview_kind('bundle.ZIP') or files_ui.preview_extension('notes.txt') then
+  fail('zip or txt was treated as a preview')
+end
+if files_ui.image_module() ~= nil then
+  fail('snacks was required before it was installed')
+end
+if files_ui.preview_filetype('paper.latex') ~= 'latex' or files_ui.preview_filetype('notes.md') ~= 'markdown' then
+  fail('document filetype was not one snacks can scan')
+end
+
+local preview_dir = scratch .. '/preview'
+vim.fn.mkdir(preview_dir, 'p')
+local real_download = files_ui.download
+files_ui.download = function(file, opts)
+  opts = opts or {}
+  if not opts.dir then
+    opts.dir = preview_dir
+  end
+  return real_download(file, opts)
+end
+local function close_floats()
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if win ~= state.messages_win and win ~= state.channels_win and win ~= state.input_win then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+  end
+  if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
+    vim.api.nvim_set_current_win(state.messages_win)
+  end
+end
+local function press(key)
+  close_floats()
+  vim.api.nvim_set_current_win(state.messages_win)
+  if key == '<CR>' then
+    local typed = vim.api.nvim_replace_termcodes('<CR>', true, false, true)
+    vim.api.nvim_feedkeys(typed, 'x', false)
+  else
+    vim.cmd('normal ' .. key)
+  end
+end
+vim.o.keywordprg = ''
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.follow_bottom = false
+state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+state.messages = {
+  {
+    type = 'message',
+    user = 'U_SELF',
+    text = 'caption here',
+    ts = '21.000',
+    files = {
+      {
+        id = 'F_PNG',
+        name = 'shot.png',
+        size = 150 * 1024,
+        mode = 'hosted',
+        is_external = false,
+        url_private_download = 'https://files.slack.com/files-pri/T1-F_PNG/download/shot.png',
+      },
+      hosted('F_MP4', 'clip.mp4'),
+      hosted('F_PDF', 'paper.pdf'),
+      hosted('F_MD', 'notes.md'),
+      hosted('F_LATEX', 'paper.latex'),
+      hosted('F_ZIP2', 'bundle.zip'),
+      {
+        id = 'F_EXTIMG',
+        name = 'outside.png',
+        mode = 'external',
+        is_external = true,
+        url_private = 'https://example.com/outside.png?token=secret',
+      },
+    },
+  },
+}
+ui.render_messages({ ignore_edits = true })
+local preview_text = table.concat(chat_lines(), '\n')
+if not preview_text:find('File: shot.png  150 KB', 1, true) then
+  fail('image file line changed: ' .. preview_text)
+end
+local shot_row = line_with('File: shot.png  150 KB')
+if not shot_row or chat_lines()[shot_row] ~= '    File: shot.png  150 KB' then
+  fail('file line is not the same indented text')
+end
+vim.api.nvim_set_current_win(state.messages_win)
+vim.api.nvim_win_set_cursor(state.messages_win, { shot_row, 4 })
+local preview_key = vim.fn.maparg('K', 'n', false, true)
+if preview_key.buffer ~= 1 or type(preview_key.callback) ~= 'function' then
+  fail('K is not the preview key on the message buffer')
+end
+local seen_enter = call_set()
+press('<CR>')
+local shot_saved = preview_dir .. '/shot.png'
+wait_until(function()
+  return vim.fn.filereadable(shot_saved) == 1
+end, 'enter did not download shot.png')
+local shot_blob = table.concat(vim.fn.readfile(shot_saved, 'b'), '')
+if shot_blob:sub(1, 2) ~= 'PK' then
+  fail('enter saved something other than the hosted file')
+end
+local enter_bodies = new_calls(seen_enter)
+local enter_fetched = false
+for _, body in ipairs(enter_bodies) do
+  local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
+  local stdin = body:match('STDIN\n(.*)') or ''
+  if argv:find('/shot.png', 1, true) then
+    enter_fetched = true
+    if argv:find(dummy, 1, true) then
+      fail('enter download put the bearer on curl argv')
+    end
+    if not stdin:find('Authorization: Bearer ' .. dummy, 1, true) then
+      fail('enter download did not send the bearer on stdin')
+    end
+  end
+  if argv:find('/clip.mp4', 1, true) or argv:find('/bundle.zip', 1, true) then
+    fail('enter on one file fetched another: ' .. argv)
+  end
+end
+if not enter_fetched then
+  fail('enter did not fetch shot.png')
+end
+local caption_row = line_with('caption here')
+vim.api.nvim_win_set_cursor(state.messages_win, { caption_row, 4 })
+ui.sync_selected_message()
+if ui.download_message_file({ dir = preview_dir }) then
+  fail('enter on message text treated it as a file')
+end
+
+local snacks_root = scratch .. '/snacks-rtp'
+vim.fn.mkdir(snacks_root .. '/lua/snacks', 'p')
+vim.fn.writefile(vim.split([[
+local shown = {}
+local M = {
+  image = {
+    shown = shown,
+    buf = {
+      attach = function(_, opts)
+        shown[#shown + 1] = { kind = 'image', src = (opts and opts.src) or '' }
+      end,
+    },
+    doc = {
+      attach = function(buf)
+        shown[#shown + 1] = { kind = 'document', src = vim.api.nvim_buf_get_name(buf) }
+      end,
+    },
+  },
+}
+return M
+]], '\n'), snacks_root .. '/lua/snacks/init.lua')
+vim.opt.runtimepath:prepend(snacks_root)
+package.loaded['snacks'] = nil
+local snacks = require('snacks')
+if files_ui.image_module() ~= snacks.image then
+  fail('preview did not use the installed snacks image module')
+end
+local function preview_named(line_fragment, name, expect_kind)
+  close_floats()
+  local row = line_with(line_fragment)
+  if not row then
+    fail('missing preview line ' .. line_fragment)
+  end
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_win_set_cursor(state.messages_win, { row, 4 })
+  local before = #snacks.image.shown
+  local seen = call_set()
+  press('K')
+  wait_until(function()
+    return #snacks.image.shown > before
+  end, 'K did not open ' .. name)
+  local item = snacks.image.shown[#snacks.image.shown]
+  local stem, ext = name:match('^(.*)(%.[^%.]+)$')
+  if item.kind ~= expect_kind or not item.src:find(preview_dir, 1, true) or not item.src:find(stem, 1, true) or not item.src:find(ext, 1, true) then
+    fail('K handed snacks the wrong file for ' .. name .. ': ' .. vim.inspect(item))
+  end
+  if vim.fn.filereadable(item.src) ~= 1 then
+    fail('K did not download ' .. name)
+  end
+  local fetched = false
+  for _, body in ipairs(new_calls(seen)) do
+    local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
+    local stdin = body:match('STDIN\n(.*)') or ''
+    if argv:find(name, 1, true) or argv:find(stem, 1, true) then
+      fetched = true
+      if argv:find(dummy, 1, true) then
+        fail('preview fetch put the bearer on curl argv')
+      end
+      if not stdin:find('Authorization: Bearer ' .. dummy, 1, true) then
+        fail('preview fetch did not send the bearer on stdin')
+      end
+    end
+  end
+  if not fetched then
+    fail('K did not fetch ' .. name)
+  end
+  return item
+end
+preview_named('File: shot.png', 'shot.png', 'image')
+preview_named('File: clip.mp4', 'clip.mp4', 'image')
+preview_named('File: paper.pdf', 'paper.pdf', 'image')
+preview_named('File: notes.md', 'notes.md', 'document')
+preview_named('File: paper.latex', 'paper.latex', 'document')
+
+local function refused(line_fragment, notice_part)
+  close_floats()
+  local row = line_with(line_fragment)
+  if not row then
+    fail('missing refused line ' .. line_fragment)
+  end
+  vim.api.nvim_win_set_cursor(state.messages_win, { row, 4 })
+  local before = #snacks.image.shown
+  local seen = call_set()
+  local notices = {}
+  local old_notify = vim.notify
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = tostring(msg)
+    return old_notify(msg, level)
+  end
+  press('K')
+  vim.notify = old_notify
+  vim.wait(300, function()
+    return #snacks.image.shown > before or #new_calls(seen) > 0
+  end, 20)
+  if #snacks.image.shown > before then
+    fail(line_fragment .. ' called snacks')
+  end
+  if #new_calls(seen) > 0 then
+    fail(line_fragment .. ' was fetched')
+  end
+  local said = false
+  for _, msg in ipairs(notices) do
+    if msg:find(notice_part, 1, true) then
+      said = true
+    end
+  end
+  if not said then
+    fail(line_fragment .. ' did not explain itself: ' .. table.concat(notices, ' | '))
+  end
+end
+refused('File: bundle.zip', 'No preview for bundle.zip')
+refused('File: outside.png', 'not previewed')
+
+close_floats()
+local quiet_row = line_with('caption here')
+vim.api.nvim_win_set_cursor(state.messages_win, { quiet_row, 0 })
+local quiet_before = #snacks.image.shown
+local quiet_seen = call_set()
+local quiet_notices = {}
+local quiet_notify = vim.notify
+vim.notify = function(msg, level)
+  quiet_notices[#quiet_notices + 1] = tostring(msg)
+  return quiet_notify(msg, level)
+end
+press('K')
+vim.notify = quiet_notify
+if #snacks.image.shown > quiet_before or #new_calls(quiet_seen) > 0 or #quiet_notices > 0 then
+  fail('K on message text previewed or downloaded it')
+end
+
+state.view_mode = 'threads'
+vim.api.nvim_win_set_cursor(state.messages_win, { shot_row, 4 })
+local list_before = #snacks.image.shown
+local list_seen = call_set()
+press('K')
+if #snacks.image.shown > list_before or #new_calls(list_seen) > 0 then
+  fail('K on the threads list previewed a file')
+end
+
+state.view_mode = 'thread'
+state.thread_parent = { user = 'U_SELF', text = 'thread shot', ts = '22.000', thread_ts = '22.000' }
+state.thread_messages = {
+  {
+    type = 'message',
+    user = 'U_SELF',
+    text = 'thread shot',
+    ts = '22.000',
+    thread_ts = '22.000',
+    files = { hosted('F_TPNG', 'threadshot.png') },
+  },
+}
+state.follow_bottom = false
+ui.render_thread({ ignore_edits = true })
+if not table.concat(chat_lines(), '\n'):find('File: threadshot.png', 1, true) then
+  fail('a thread file line was not shown')
+end
+local thread_key = vim.fn.maparg('K', 'n', false, true)
+if thread_key.buffer ~= 1 or type(thread_key.callback) ~= 'function' then
+  fail('K is not the preview key in a thread')
+end
+preview_named('File: threadshot.png', 'threadshot.png', 'image')
+
+close_floats()
+vim.opt.runtimepath:remove(snacks_root)
+package.loaded['snacks'] = nil
+if files_ui.image_module() ~= nil then
+  fail('removing snacks left the image module in place')
+end
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.thread_messages = {}
+state.follow_bottom = false
+ui.render_messages({ ignore_edits = true })
+local missing_row = line_with('File: shot.png')
+if not missing_row then
+  fail('file line disappeared when snacks was removed')
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { missing_row, 4 })
+local missing_seen = call_set()
+local missing = {}
+local missing_notify = vim.notify
+vim.notify = function(msg, level)
+  missing[#missing + 1] = tostring(msg)
+  return missing_notify(msg, level)
+end
+local missing_ok, missing_err = pcall(press, 'K')
+vim.notify = missing_notify
+if not missing_ok then
+  fail('K without snacks raised an error: ' .. tostring(missing_err))
+end
+local unavailable = false
+for _, msg in ipairs(missing) do
+  if msg:find('unavailable', 1, true) and msg:find('snacks.nvim', 1, true) then
+    unavailable = true
+  end
+end
+if not unavailable then
+  fail('K without snacks did not say preview is unavailable: ' .. table.concat(missing, ' | '))
+end
+vim.wait(300, function()
+  return #new_calls(missing_seen) > 0
+end, 20)
+if #new_calls(missing_seen) > 0 then
+  fail('K without snacks still downloaded the file')
+end
+files_ui.download = real_download
+close_floats()
+state.view_mode = 'channel'
+state.thread_parent = nil
+state.follow_bottom = false
+line('file_preview=true')
+end)()
+
 vim.api.nvim_set_current_win(state.messages_win)
 local threads_key = vim.fn.maparg('T', 'n', false, true)
 if threads_key.buffer ~= 1 then

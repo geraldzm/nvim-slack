@@ -336,6 +336,10 @@ function M.setup_message_buffer()
     local key = vim.api.nvim_replace_termcodes('<Esc>', true, false, true)
     vim.api.nvim_feedkeys(key, 'nx', false)
   end, opts)
+  -- K previews a file. Enter still downloads it. The threads list has no file line.
+  vim.keymap.set('n', 'K', function()
+    M.preview_message_file()
+  end, opts)
   vim.keymap.set('n', 'n', function() M.go_back() end, opts)
   -- Own messages are edited here. Anyone else's text still jumps to the composer.
   local edit_keys = { i = 'i', a = 'a', I = 'I', A = 'A', o = 'o', O = 'O', ['<Insert>'] = 'insert' }
@@ -1614,6 +1618,137 @@ function M.download_message_file(opts)
   end
   local row = vim.api.nvim_win_get_cursor(win)[1]
   return M.download_files_in_range(row, row, opts)
+end
+
+local preview_win
+
+local function close_file_preview()
+  if preview_win and vim.api.nvim_win_is_valid(preview_win) then
+    vim.api.nvim_win_close(preview_win, true)
+  end
+  preview_win = nil
+end
+
+local function notify_preview_unavailable()
+  vim.notify(
+    'Image preview is unavailable without snacks.nvim. Enter still downloads the file.',
+    vim.log.levels.WARN
+  )
+end
+
+-- A scratch float. snacks draws into it. A terminal that cannot show images
+-- stays inside snacks and does not touch the chat.
+local function open_file_preview(path, kind)
+  local files_ui = require('nvim-slack.ui.files')
+  local image = files_ui.image_module()
+  if not image then
+    notify_preview_unavailable()
+    return
+  end
+  close_file_preview()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_option_value('buftype', 'nofile', { buf = buf })
+  vim.api.nvim_set_option_value('bufhidden', 'wipe', { buf = buf })
+  vim.api.nvim_set_option_value('swapfile', false, { buf = buf })
+  vim.api.nvim_set_option_value('modifiable', true, { buf = buf })
+  pcall(vim.api.nvim_buf_set_name, buf, path)
+  local filename = vim.fn.fnamemodify(path, ':t')
+  if kind == 'document' then
+    local lines = { '' }
+    local read_ok, read = pcall(vim.fn.readfile, path)
+    if read_ok and type(read) == 'table' and #read > 0 then
+      lines = read
+    end
+    if not pcall(vim.api.nvim_buf_set_lines, buf, 0, -1, false, lines) then
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '' })
+    end
+    local ft = files_ui.preview_filetype(filename)
+    if ft then
+      vim.api.nvim_set_option_value('filetype', ft, { buf = buf })
+    end
+  end
+  local width = math.max(20, math.min(80, vim.o.columns - 4))
+  local height = math.max(6, math.min(28, vim.o.lines - 6))
+  local row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
+  local col = math.max(0, math.floor((vim.o.columns - width) / 2))
+  local opened, win = pcall(vim.api.nvim_open_win, buf, true, {
+    relative = 'editor',
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = 'minimal',
+    border = 'rounded',
+    title = ' ' .. filename .. ' ',
+    title_pos = 'center',
+    focusable = true,
+    zindex = 80,
+  })
+  if not opened or not win then
+    vim.notify('Could not open a preview for ' .. filename, vim.log.levels.ERROR)
+    return
+  end
+  preview_win = win
+  vim.keymap.set('n', 'q', close_file_preview, { buffer = buf, silent = true, nowait = true })
+  local attached = pcall(function()
+    if kind == 'document' then
+      image.doc.attach(buf)
+    else
+      image.buf.attach(buf, { src = path })
+    end
+  end)
+  if not attached then
+    notify_preview_unavailable()
+  end
+end
+
+-- K on a file line. A plain text line does nothing. Zip and other types are
+-- refused before any download. snacks is not required for the chat to load.
+function M.preview_message_file(opts)
+  if state.view_mode == 'threads' then
+    return false
+  end
+  M.sync_selected_message()
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return false
+  end
+  local row = vim.api.nvim_win_get_cursor(win)[1]
+  local file = file_on_line(row)
+  if not file then
+    return false
+  end
+  local files_ui = require('nvim-slack.ui.files')
+  local kind = files_ui.preview_kind(file.name)
+  if not kind then
+    vim.notify(
+      'No preview for ' .. tostring(file.name or 'this file') .. '. Enter still downloads it.',
+      vim.log.levels.WARN
+    )
+    return true
+  end
+  if not files_ui.image_module() then
+    notify_preview_unavailable()
+    return true
+  end
+  if file.external then
+    local link = file.permalink or file.url_private or file.name or 'file'
+    link = tostring(link):gsub('%?.*', '')
+    vim.notify('External file, not previewed: ' .. link, vim.log.levels.WARN)
+    return true
+  end
+  local download_opts = {
+    on_done = function(saved)
+      if saved then
+        open_file_preview(saved, kind)
+      end
+    end,
+  }
+  if opts and opts.dir then
+    download_opts.dir = opts.dir
+  end
+  files_ui.download(file, download_opts)
+  return true
 end
 
 -- Render messages

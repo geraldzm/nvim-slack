@@ -121,6 +121,122 @@ function M.hosted_url(file)
   return url
 end
 
+-- Suffixes snacks.nvim can show. Raster, pdf, and video go to its image
+-- buffer. Documents are opened as text so snacks can render images and
+-- LaTeX math inside them. The check is the filename only.
+local preview_media = {
+  pdf = true,
+  png = true,
+  jpg = true,
+  jpeg = true,
+  gif = true,
+  bmp = true,
+  webp = true,
+  tiff = true,
+  tif = true,
+  heic = true,
+  avif = true,
+  mp4 = true,
+  mov = true,
+  avi = true,
+  mkv = true,
+  webm = true,
+}
+
+local preview_docs = {
+  md = true,
+  markdown = true,
+  html = true,
+  htm = true,
+  norg = true,
+  tsx = true,
+  js = true,
+  javascript = true,
+  css = true,
+  vue = true,
+  svelte = true,
+  scss = true,
+  tex = true,
+  latex = true,
+  typ = true,
+  typst = true,
+}
+
+-- Filetype snacks' image queries match. tex and typescriptreact would miss
+-- the latex and tsx parsers.
+local preview_filetypes = {
+  md = 'markdown',
+  markdown = 'markdown',
+  html = 'html',
+  htm = 'html',
+  norg = 'norg',
+  tsx = 'tsx',
+  js = 'javascript',
+  javascript = 'javascript',
+  css = 'css',
+  vue = 'vue',
+  svelte = 'svelte',
+  scss = 'scss',
+  tex = 'latex',
+  latex = 'latex',
+  typ = 'typst',
+  typst = 'typst',
+}
+
+local function filename_suffix(name)
+  local ext = tostring(name or ''):match('%.([^%.]+)$')
+  if not ext or ext == '' then
+    return nil
+  end
+  return ext:lower()
+end
+
+-- Lowercased suffix when this name can be previewed. Nil for zip and the rest.
+function M.preview_extension(name)
+  local ext = filename_suffix(name)
+  if ext and (preview_media[ext] or preview_docs[ext]) then
+    return ext
+  end
+  return nil
+end
+
+-- 'image' for snacks' image buffer, 'document' for inline images and math.
+function M.preview_kind(name)
+  local ext = M.preview_extension(name)
+  if not ext then
+    return nil
+  end
+  if preview_media[ext] then
+    return 'image'
+  end
+  return 'document'
+end
+
+function M.preview_filetype(name)
+  local ext = M.preview_extension(name)
+  if not ext then
+    return nil
+  end
+  return preview_filetypes[ext]
+end
+
+-- snacks.nvim is optional. Missing, or a lazy submodule that errors, means
+-- preview is unavailable. Enter still downloads.
+function M.image_module()
+  local ok, snacks = pcall(require, 'snacks')
+  if not ok or type(snacks) ~= 'table' then
+    return nil
+  end
+  local image
+  local image_ok = pcall(function()
+    image = snacks.image
+  end)
+  if not image_ok or type(image) ~= 'table' then
+    return nil
+  end
+  return image
+end
+
 local function download_dir()
   local home = vim.loop.os_homedir() or vim.env.HOME
   if home then
@@ -402,34 +518,44 @@ function M.progress_log()
   return table.concat(painted, '\n')
 end
 
+local function report_done(job, path)
+  local cb = job.on_done
+  job.on_done = nil
+  if not cb then
+    return
+  end
+  pcall(cb, path)
+end
+
 local function settle(job, ok, err)
   if job.settled then
     return
   end
   job.settled = true
   reserved[job.path] = nil
+  local saved = nil
   if not ok then
     os.remove(job.part)
     job.status = 'failed'
     job.error = err or 'failed'
     job.done_at = vim.loop.now()
     vim.notify('Failed to download ' .. job.name .. ': ' .. job.error, vim.log.levels.ERROR)
-    paint()
-    return
+  else
+    local renamed, rename_err = os.rename(job.part, job.path)
+    if not renamed then
+      os.remove(job.part)
+      job.status = 'failed'
+      job.error = tostring(rename_err)
+      job.done_at = vim.loop.now()
+      vim.notify('Failed to save ' .. job.name .. ': ' .. job.error, vim.log.levels.ERROR)
+    else
+      job.status = 'saved'
+      job.done_at = vim.loop.now()
+      saved = job.path
+    end
   end
-  local renamed, rename_err = os.rename(job.part, job.path)
-  if not renamed then
-    os.remove(job.part)
-    job.status = 'failed'
-    job.error = tostring(rename_err)
-    job.done_at = vim.loop.now()
-    vim.notify('Failed to save ' .. job.name .. ': ' .. job.error, vim.log.levels.ERROR)
-    paint()
-    return
-  end
-  job.status = 'saved'
-  job.done_at = vim.loop.now()
   paint()
+  report_done(job, saved)
 end
 
 -- The bearer stays in curl's stdin config. -L does not forward Authorization
@@ -497,6 +623,9 @@ local function track(file, opts)
   local dir = opts and opts.dir or download_dir()
   if vim.fn.isdirectory(dir) == 0 then
     vim.notify('Download folder does not exist: ' .. dir, vim.log.levels.ERROR)
+    if opts and opts.on_done then
+      pcall(opts.on_done, nil)
+    end
     return nil
   end
   local path = unique_path(dir, safe_name(file.name))
@@ -509,6 +638,7 @@ local function track(file, opts)
     where = display_path(path),
     status = 'running',
     received = 0,
+    on_done = opts and opts.on_done,
   }
   transfers[#transfers + 1] = job
   return job
@@ -533,6 +663,7 @@ local function fail_job(job, message)
   job.done_at = vim.loop.now()
   vim.notify(message, vim.log.levels.ERROR)
   paint()
+  report_done(job, nil)
 end
 
 function M.download(file, opts)

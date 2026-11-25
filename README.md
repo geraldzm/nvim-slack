@@ -23,6 +23,7 @@ Maintained by [Gerald Zamora](https://github.com/geraldzm). This project started
 ### Optional Dependencies
 
 - `curl` sends request headers on its stdin config, including when plenary.nvim is installed. plenary.curl is not used for HTTP.
+- [snacks.nvim image](https://github.com/folke/snacks.nvim/blob/main/docs/image.md) previews a shared file. The chat and Enter-to-download work without it.
 
 ## Installation
 
@@ -190,8 +191,11 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
+| `K` | On a `File:` line, preview that file. Enter still downloads it |
 
 A shared file is a line under the message, `File: traces.zip  19 MB`. Press Enter on that line to download it. Select several file lines and press Enter to download only those. Each download shows a progress line with a bar and how much of the file has arrived. The file goes to `~/Downloads` when that folder exists, otherwise the current directory. An existing file is kept and the new one gets a numeric suffix.
+
+`K` on that same line opens the file in a floating window. Enter still downloads it. Preview is optional and uses [snacks.nvim image](https://github.com/folke/snacks.nvim/blob/main/docs/image.md). It covers pdf, png, jpg, jpeg, gif, bmp, webp, tiff, heic, avif, mp4, mov, avi, mkv, and webm. It also opens markdown, html, norg, tsx, javascript, css, vue, svelte, scss, latex, and typst so snacks can render images and LaTeX math inside those documents. A zip is not previewed. Without snacks.nvim, `K` says preview is unavailable and the chat stays as it is. A terminal that cannot draw images does not change the download.
 
 Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Other people's messages stay as they are.
 
@@ -209,6 +213,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
+| `K` | On a `File:` line, preview that file. Enter still downloads it |
 | `r` or `:e` | Reload this thread from Slack |
 | `q` | Close Slack |
 
