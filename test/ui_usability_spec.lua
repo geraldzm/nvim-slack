@@ -1188,7 +1188,7 @@ line('file_download=true')
 vim.api.nvim_set_current_win(state.messages_win)
 local threads_key = vim.fn.maparg('T', 'n', false, true)
 if threads_key.buffer ~= 1 then
-  fail('T does not list unread threads')
+  fail('T does not list threads')
 end
 state.channels = {
   { id = 'C_OLDER', name = 'older' },
@@ -1208,15 +1208,15 @@ end
 if not vim.wait(4000, function()
   return state.thread_scanning == false
 end, 20) then
-  fail('unread thread scan did not finish')
+  fail('thread scan did not finish')
 end
 local thread_lines = chat_lines()
 local thread_text = table.concat(thread_lines, '\n')
 if not thread_lines[1] or not thread_lines[1]:find('#alpha', 1, true) or not thread_lines[1]:find('2 new', 1, true) or not thread_lines[1]:find('the lab notes are in the bundle', 1, true) then
-  fail('newest unread thread is not first: ' .. thread_text)
+  fail('newest thread is not first: ' .. thread_text)
 end
 if not thread_lines[2] or not thread_lines[2]:find('#older', 1, true) or not thread_lines[2]:find('1 new', 1, true) or not thread_lines[2]:find('earlier question', 1, true) then
-  fail('older unread thread is missing: ' .. thread_text)
+  fail('older thread is missing: ' .. thread_text)
 end
 if thread_text:find('old thread', 1, true) or thread_text:find('#quiet', 1, true) then
   fail('a thread you do not follow was listed: ' .. thread_text)
@@ -1228,7 +1228,7 @@ end
 vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
 ui.open_listed_thread()
 if state.view_mode ~= 'thread' then
-  fail('enter on an unread thread did not open it')
+  fail('enter on a thread did not open it')
 end
 local opened = table.concat(chat_lines(), '\n')
 if not opened:find('the lab notes are in the bundle', 1, true) then
@@ -1236,16 +1236,29 @@ if not opened:find('the lab notes are in the bundle', 1, true) then
 end
 ui.go_back()
 if state.view_mode ~= 'threads' then
-  fail('n did not return to the unread threads')
+  fail('n did not return to the threads')
 end
-local after_one = table.concat(chat_lines(), '\n')
-if after_one:find('the lab notes are in the bundle', 1, true) or not after_one:find('earlier question', 1, true) then
-  fail('the opened thread stayed in the list: ' .. after_one)
+local after_one = chat_lines()
+local after_one_text = table.concat(after_one, '\n')
+if not after_one[1] or not after_one[1]:find('the lab notes are in the bundle', 1, true) or after_one[1]:find('2 new', 1, true) then
+  fail('opening a thread removed it or left the new mark: ' .. after_one_text)
 end
+if not after_one[2] or not after_one[2]:find('1 new', 1, true) or not after_one[2]:find('earlier question', 1, true) then
+  fail('the older thread lost its place: ' .. after_one_text)
+end
+vim.api.nvim_win_set_cursor(state.messages_win, { 2, 0 })
 ui.open_listed_thread()
 ui.go_back()
-if table.concat(chat_lines(), '\n'):find('No unread threads', 1, true) == nil then
-  fail('the list was not empty after the last thread: ' .. table.concat(chat_lines(), '\n'))
+local after_two = chat_lines()
+local after_two_text = table.concat(after_two, '\n')
+if not after_two[1] or not after_two[1]:find('the lab notes are in the bundle', 1, true) then
+  fail('the first thread left the list: ' .. after_two_text)
+end
+if not after_two[2] or not after_two[2]:find('earlier question', 1, true) or after_two[2]:find('1 new', 1, true) then
+  fail('the second thread left the list or kept its new mark: ' .. after_two_text)
+end
+if after_two_text:find('No recent threads', 1, true) then
+  fail('the list went empty while threads remained: ' .. after_two_text)
 end
 ui.go_back()
 if state.view_mode ~= 'channel' then

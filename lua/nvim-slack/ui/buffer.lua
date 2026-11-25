@@ -1728,11 +1728,12 @@ end
 local function thread_list_signature()
   local threads = require('nvim-slack.ui.threads')
   local parts = {}
-  for _, entry in ipairs(threads.unread()) do
+  for _, entry in ipairs(threads.recent()) do
+    local fresh = threads.is_unread(entry) and tostring(threads.unread_count(entry)) or 'read'
     parts[#parts + 1] = table.concat({
       entry.channel_id or '',
       entry.thread_ts or '',
-      tostring(threads.unread_count(entry)),
+      fresh,
       entry.latest_reply or '',
       entry.text or '',
     }, '\0')
@@ -1757,12 +1758,13 @@ function M.render_threads(opts)
   state.message_records = {}
   state.selected_message = nil
 
-  local rows = require('nvim-slack.ui.threads').unread()
+  local thread_index = require('nvim-slack.ui.threads')
+  local rows = thread_index.recent()
   local lines = {}
   local marks = {}
   state.thread_rows = {}
   if #rows == 0 then
-    lines[1] = '  No unread threads'
+    lines[1] = '  No recent threads'
     mark(marks, 1, 0, #lines[1], 'SlackBody')
   else
     for i, entry in ipairs(rows) do
@@ -1774,24 +1776,27 @@ function M.render_threads(opts)
         end
       end
       local where = channel and channel_title(channel) or (entry.channel_id or 'thread')
-      local count = require('nvim-slack.ui.threads').unread_count(entry)
-      local fresh = count == 1 and '1 new' or (tostring(count) .. ' new')
       local snippet = clip_snippet(entry.text, 80)
-      local line = '  ' .. where .. '  ' .. fresh
-      if snippet ~= '' then
-        line = line .. '  ' .. snippet
-      end
-      lines[i] = line
-      state.thread_rows[i] = entry
       local where_at = 2
       local where_group = (channel and (channel.is_im or channel.is_mpim)) and 'SlackDm' or 'SlackChannel'
       mark(marks, i, where_at, where_at + #where, where_group)
-      local fresh_at = where_at + #where + 2
-      mark(marks, i, fresh_at, fresh_at + #fresh, 'SlackUnread')
+      local next_at = where_at + #where
+      local line = '  ' .. where
+      if thread_index.is_unread(entry) then
+        local count = thread_index.unread_count(entry)
+        local fresh = count == 1 and '1 new' or (tostring(count) .. ' new')
+        local fresh_at = next_at + 2
+        mark(marks, i, fresh_at, fresh_at + #fresh, 'SlackUnread')
+        next_at = fresh_at + #fresh
+        line = line .. '  ' .. fresh
+      end
       if snippet ~= '' then
-        local snip_at = fresh_at + #fresh + 2
+        line = line .. '  ' .. snippet
+        local snip_at = next_at + 2
         mark(marks, i, snip_at, snip_at + #snippet, 'SlackBody')
       end
+      lines[i] = line
+      state.thread_rows[i] = entry
     end
   end
 
@@ -2103,7 +2108,7 @@ function M.leave_threads()
   end
 end
 
--- Leave a thread, or leave the unread-threads list.
+-- Leave a thread, or leave the threads list.
 function M.go_back()
   M.stop_thread_scan()
   if state.view_mode == 'thread' then

@@ -1,7 +1,8 @@
--- Unread threads you follow. Slack has no method that lists them, so this index
--- is built from channel history plus one conversations.replies probe per thread
--- whose latest reply moved. Opening a thread stores a local read cursor.
--- That cursor is what drops the row from the list. The web app keeps its own.
+-- Recent threads you follow, newest reply first. Slack has no method that lists
+-- them, so this index is built from channel history plus one conversations.replies
+-- probe per thread whose latest reply moved. Opening a thread stores a local
+-- read cursor. That cursor only clears the new-reply mark. The row stays.
+-- The web app keeps its own unread mark.
 local M = {}
 
 local index = {}
@@ -161,10 +162,12 @@ function M.unread_count(entry)
   return 1
 end
 
-function M.unread()
+-- Followed threads that have been probed, whether or not they still have new
+-- replies. Newest latest_reply is first.
+function M.recent()
   local rows = {}
   for _, entry in pairs(index) do
-    if M.is_unread(entry) then
+    if entry and entry.probed_reply and entry.subscribed ~= false then
       rows[#rows + 1] = entry
     end
   end
@@ -177,8 +180,8 @@ function M.unread()
   return rows
 end
 
--- ts is the newest reply now on screen. A newer latest_reply still wins,
--- so the row stays until that known reply has been opened.
+-- ts is the newest reply now on screen. A newer latest_reply brings the
+-- new-reply mark back. The row stays in the list either way.
 function M.mark_read(channel_id, thread_ts, ts)
   local key = key_of(channel_id, thread_ts)
   local entry = index[key] or blank_entry(channel_id, thread_ts)
