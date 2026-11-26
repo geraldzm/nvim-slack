@@ -137,63 +137,40 @@ local function paint_messages(state, messages)
   return lines, marks
 end
 
--- Slack returns the oldest page first. Walk cursors and keep the tail.
+-- The first replies page is the parent plus the newest replies. The cursor
+-- walks back to the opening of the thread, so the preview stays on this page.
 local function load_tail(state, entry, fetch_id)
-  local collected = {}
-  local seen_cursor = {}
-  local pages = 0
   local cap = 40
-
-  local function step(cursor)
+  preview_job = require('nvim-slack.api.conversations').replies_page(entry.channel_id, entry.thread_ts, function(messages, err)
+    preview_job = nil
     if fetch_id ~= preview_fetch then
       return
     end
-    pages = pages + 1
-    if pages > 25 then
-      preview_cache[preview_key(entry)] = true
-      paint_messages(state, collected)
+    if not messages then
+      local text = type(entry.text) == 'string' and entry.text or ''
+      local lines = { 'Could not load this thread' }
+      if text ~= '' then
+        lines[#lines + 1] = ''
+        lines[#lines + 1] = text
+      end
+      write_preview(state, lines)
       return
     end
-    preview_job = require('nvim-slack.api.conversations').replies_page(entry.channel_id, entry.thread_ts, function(messages, err, info)
-      preview_job = nil
-      if fetch_id ~= preview_fetch then
-        return
+    local shown = {}
+    for _, msg in ipairs(messages) do
+      if shown_message(msg) then
+        shown[#shown + 1] = msg
       end
-      if not messages then
-        if #collected == 0 then
-          local text = type(entry.text) == 'string' and entry.text or ''
-          local lines = { 'Could not load this thread' }
-          if text ~= '' then
-            lines[#lines + 1] = ''
-            lines[#lines + 1] = text
-          end
-          write_preview(state, lines)
-        else
-          paint_messages(state, collected)
-        end
-        return
-      end
-      for _, msg in ipairs(messages) do
-        if shown_message(msg) then
-          collected[#collected + 1] = msg
-        end
-      end
-      collected = trim_tail(collected, cap)
-      local next_cursor = info and info.cursor
-      if info and info.has_more and type(next_cursor) == 'string' and next_cursor ~= '' and not seen_cursor[next_cursor] then
-        seen_cursor[next_cursor] = true
-        step(next_cursor)
-        return
-      end
-      preview_cache[preview_key(entry)] = true
-      paint_messages(state, collected)
-    end, {
-      limit = 100,
-      cursor = cursor,
-    })
-  end
-
-  step(nil)
+    end
+    local threads = require('nvim-slack.ui.threads')
+    table.sort(shown, function(a, b)
+      return threads.ts_after(b and b.ts, a and a.ts)
+    end)
+    preview_cache[preview_key(entry)] = true
+    paint_messages(state, trim_tail(shown, cap))
+  end, {
+    limit = cap,
+  })
 end
 
 local function thread_previewer()

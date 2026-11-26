@@ -133,11 +133,11 @@ elif "conversations.replies" in text_argv and "C_UNREAD" in text_argv:
         body = json.dumps({"ok": True, "has_more": False, "messages": [
             {"type": "message", "user": "U_ZED", "text": "early lab note", "ts": "1700000003.000100", "thread_ts": "1700000000.000100"},
             {"type": "message", "subtype": "channel_join", "user": "U_ZED", "text": "joined the lab thread", "ts": "1700000004.000100", "thread_ts": "1700000000.000100"},
-            {"type": "message", "user": "U_QUINN", "text": "latest lab reply", "ts": "1700000005.000100", "thread_ts": "1700000000.000100"},
         ]})
     else:
         body = json.dumps({"ok": True, "has_more": True, "response_metadata": {"next_cursor": "lab-tail"}, "messages": [
             {"type": "message", "user": "U_SELF", "text": "the lab notes are in the bundle", "ts": "1700000000.000100", "thread_ts": "1700000000.000100", "reply_count": 2, "latest_reply": "1700000005.000100", "subscribed": True, "last_read": "1700000001.000100", "unread_count": 2},
+            {"type": "message", "user": "U_QUINN", "text": "latest lab reply", "ts": "1700000005.000100", "thread_ts": "1700000000.000100"},
         ]})
 elif "conversations.history" in text_argv and "C_UNREAD" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_SELF","text":"the lab notes are in the bundle","ts":"1700000000.000100","thread_ts":"1700000000.000100","reply_count":2,"latest_reply":"1700000005.000100"}]}'
@@ -3305,22 +3305,27 @@ return M
     if not vim.wait(20000, function()
       local text = table.concat(vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false), '\n')
       local parent_at = text:find('the lab notes are in the bundle', 1, true)
-      local early_at = text:find('early lab note', 1, true)
       local last_at = text:find('latest lab reply', 1, true)
-      return parent_at and early_at and last_at and parent_at < early_at and early_at < last_at
+      return parent_at and last_at and parent_at < last_at
+        and not text:find('early lab note', 1, true)
         and not text:find('joined the lab thread', 1, true)
     end, 20) then
       fail('the thread preview did not show the latest messages: ' .. table.concat(vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false), ' | '))
     end
-    local preview_calls = new_calls(preview_seen)
-    local followed = false
-    for _, body in ipairs(preview_calls) do
-      if body:find('conversations.replies', 1, true) and body:find('cursor=lab-tail', 1, true) then
-        followed = true
+    local walked = vim.wait(1000, function()
+      local text = table.concat(vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false), '\n')
+      if text:find('early lab note', 1, true) then
+        return true
       end
-    end
-    if not followed then
-      fail('the thread preview did not ask for the later replies')
+      for _, body in ipairs(new_calls(preview_seen)) do
+        if body:find('cursor=lab-tail', 1, true) then
+          return true
+        end
+      end
+      return false
+    end, 20)
+    if walked then
+      fail('the thread preview walked back to the start of the thread')
     end
     if table.concat(chat_lines(), '\n') ~= stayed or state.view_mode ~= 'channel' then
       fail('the thread preview replaced the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
