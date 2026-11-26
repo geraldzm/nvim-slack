@@ -341,6 +341,15 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_OTHER"
     body = json.dumps({"ok": True, "has_more": False, "messages": [
         {"type": "message", "user": "U_ZED", "text": "other room", "ts": "9.000"},
     ]})
+elif "conversations.history" in text_argv and slack_form("channel") == "C_EDITA":
+    body = json.dumps({"ok": True, "has_more": False, "messages": [
+        {"type": "message", "user": "U_ZED", "text": "zed note in a", "ts": "2.000"},
+        {"type": "message", "user": "U_SELF", "text": "my note in a", "ts": "1.000"},
+    ]})
+elif "conversations.history" in text_argv and slack_form("channel") == "C_EDITB":
+    body = json.dumps({"ok": True, "has_more": False, "messages": [
+        {"type": "message", "user": "U_ZED", "text": "other chat text beta", "ts": "3.000"},
+    ]})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2518,6 +2527,22 @@ press('<C-i>')
 if chat_id() ~= 'C_FOUR' or state.view_mode ~= 'channel' then
   fail('opening a chat kept a discarded newer chat: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
 end
+-- C_THREE was ahead of C_TWO. Opening C_FOUR drops it, so walking back
+-- never stops there.
+press('<C-o>')
+if chat_id() ~= 'C_TWO' or state.view_mode ~= 'channel' then
+  fail('ctrl-o after a new chat did not return to the chat that was left: ' .. chat_id())
+end
+press('<C-o>')
+if chat_id() == 'C_THREE' then
+  fail('a forward place stayed in the jump list')
+end
+if chat_id() ~= 'C_ONE' or state.view_mode ~= 'channel' then
+  fail('the next older place was not the first chat: ' .. chat_id())
+end
+if vim.o.jumpoptions:find('stack', 1, true) then
+  fail('jumpoptions stack was left on: ' .. vim.o.jumpoptions)
+end
 -- A count walks that many buffer changes. These three opens are in a row,
 -- so two steps back is the first of them.
 open_named(1)
@@ -2793,6 +2818,55 @@ end)()
   local restored_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
   if not restored_text:find('place alpha', 1, true) or restored_text:find('other room', 1, true) then
     fail('a wiped mark showed the wrong chat: ' .. restored_text)
+  end
+end)()
+
+;(function()
+  local function row_with(fragment)
+    local lines = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+    for i, row in ipairs(lines) do
+      if row:find(fragment, 1, true) then
+        return i
+      end
+    end
+  end
+  local function chat_text()
+    return table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  end
+  state.channels = {
+    { id = 'C_EDITA', name = 'edita' },
+    { id = 'C_EDITB', name = 'editb' },
+  }
+  open_named(1)
+  open_named(2)
+  press('<C-o>')
+  if chat_id() ~= 'C_EDITA' or state.view_mode ~= 'channel' then
+    fail('ctrl-o did not return to the chat before the edit: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+  end
+  local own_row = row_with('my note in a')
+  if not own_row then
+    fail('the signed-in message was not on screen: ' .. chat_text())
+  end
+  vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
+  vim.api.nvim_buf_set_lines(state.messages_buf, own_row - 1, own_row, false, { '  my note in a changed' })
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+  local after_own = chat_text()
+  if not after_own:find('my note in a changed', 1, true) or after_own:find('other chat text beta', 1, true) then
+    fail('editing after ctrl-o wrote the other chat: ' .. after_own)
+  end
+  local zed_row = row_with('zed note in a')
+  if not zed_row then
+    fail('the other person message was not on screen: ' .. after_own)
+  end
+  vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
+  vim.api.nvim_buf_set_lines(state.messages_buf, zed_row - 1, zed_row, false, { '  CHANGED zed' })
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
+  local guarded = chat_text()
+  if guarded:find('CHANGED zed', 1, true) or not guarded:find('zed note in a', 1, true) then
+    fail("someone else's line was not restored after ctrl-o: " .. guarded)
+  end
+  if guarded:find('other chat text beta', 1, true) or not guarded:find('my note in a changed', 1, true) then
+    fail('rejecting an edit wrote the other chat: ' .. guarded)
   end
 end)()
 

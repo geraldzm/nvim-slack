@@ -25,6 +25,9 @@ local SNAP_KEYS = {
   'loaded_channel_id',
   'loaded_thread_key',
   'mark_thread_on_load',
+  'edit_lock',
+  'good_lines',
+  'good_marks',
 }
 
 local by_buf = {}
@@ -135,6 +138,12 @@ function M.capture(state)
   local snap = {}
   for _, key in ipairs(SNAP_KEYS) do
     snap[key] = state[key]
+  end
+  -- The edit guard is a table the next chat replaces. Keep this chat's copy.
+  for _, key in ipairs({ 'edit_lock', 'good_lines', 'good_marks' }) do
+    if type(snap[key]) == 'table' then
+      snap[key] = vim.deepcopy(snap[key])
+    end
   end
   return snap
 end

@@ -1003,6 +1003,25 @@ end
 
 -- Show a chat buffer in the message pane. Switching buffers is the jump.
 -- The same buffer already on screen does not add another one.
+-- Neovim 0.12 moves a forward jump behind the place you leave. 'stack'
+-- drops those places for this switch, then the previous value is restored.
+local function jump_to_buf(win, buf)
+  local saved = vim.o.jumpoptions
+  local had_stack = vim.tbl_contains(vim.opt.jumpoptions:get(), 'stack')
+  if not had_stack then
+    vim.opt.jumpoptions:append('stack')
+  end
+  local ok, err = pcall(vim.api.nvim_win_call, win, function()
+    vim.api.nvim_set_current_buf(buf)
+  end)
+  if not had_stack then
+    vim.o.jumpoptions = saved
+  end
+  if not ok then
+    error(err)
+  end
+end
+
 local function chat_on_screen()
   local win = state.messages_win
   local buf = state.messages_buf
@@ -1025,9 +1044,7 @@ present_chat = function(buf)
   state.activating = true
   if win and vim.api.nvim_win_is_valid(win) then
     local prev = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_call(win, function()
-      vim.api.nvim_set_current_buf(buf)
-    end)
+    jump_to_buf(win, buf)
     if prev and vim.api.nvim_win_is_valid(prev) and vim.api.nvim_get_current_win() ~= prev then
       vim.api.nvim_set_current_win(prev)
     end
@@ -2496,8 +2513,9 @@ function M.setup_autocmds()
       if not snap then
         return
       end
-      chat_buf.apply(state, snap)
+      -- The edit guard has to match this buffer before TextChanged runs.
       state.messages_buf = ev.buf
+      chat_buf.apply(state, snap)
       M.update_location_bar()
     end,
   })
@@ -3348,9 +3366,7 @@ function M.switch_workspace(workspace)
     state.activating = true
     if state.messages_win and vim.api.nvim_win_is_valid(state.messages_win) then
       local prev = vim.api.nvim_get_current_win()
-      vim.api.nvim_win_call(state.messages_win, function()
-        vim.api.nvim_set_current_buf(held)
-      end)
+      jump_to_buf(state.messages_win, held)
       if prev and vim.api.nvim_win_is_valid(prev) and vim.api.nvim_get_current_win() ~= prev then
         vim.api.nvim_set_current_win(prev)
       end
