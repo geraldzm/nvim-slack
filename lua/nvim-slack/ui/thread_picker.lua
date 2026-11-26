@@ -62,6 +62,36 @@ local function trim_tail(list, cap)
   return out
 end
 
+-- nvim_buf_set_lines rejects an item that contains a newline. A parent
+-- message is one Slack field and often has several lines.
+local function preview_lines(lines, marks)
+  local flat = {}
+  local row_of = {}
+  for index, line in ipairs(lines) do
+    local text = type(line) == 'string' and line or ''
+    text = text:gsub('\r\n', '\n'):gsub('\r', '\n')
+    local parts = vim.split(text, '\n', { plain = true })
+    if #parts == 0 then
+      parts = { '' }
+    end
+    row_of[index] = #flat + 1
+    for _, part in ipairs(parts) do
+      flat[#flat + 1] = part
+    end
+  end
+  if #flat == 0 then
+    flat = { '' }
+  end
+  local shifted = {}
+  for _, item in ipairs(marks or {}) do
+    local row = row_of[item[1]]
+    if row then
+      shifted[#shifted + 1] = { row, item[2], item[3], item[4] }
+    end
+  end
+  return flat, shifted
+end
+
 local function write_preview(state, lines, marks)
   local bufnr = state and state.bufnr
   if type(bufnr) ~= 'number' or not vim.api.nvim_buf_is_valid(bufnr) then
@@ -70,6 +100,7 @@ local function write_preview(state, lines, marks)
   if type(lines) ~= 'table' or #lines == 0 then
     lines = { '' }
   end
+  lines, marks = preview_lines(lines, marks)
   vim.bo[bufnr].modifiable = true
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   local ns = vim.api.nvim_create_namespace('slack_thread_preview')

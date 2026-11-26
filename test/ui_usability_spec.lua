@@ -2929,6 +2929,43 @@ return M
       fail('the thread preview replaced the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
     end
 
+    ;(function()
+      local before = call_set()
+      local multiline_buf = vim.api.nvim_create_buf(false, true)
+      local ok_preview, preview_err = pcall(function()
+        preview.define_preview({ state = { bufnr = multiline_buf } }, {
+          value = {
+            channel_id = 'C_UNREAD',
+            thread_ts = '1700000000.000100',
+            text = 'mina\ndid the task',
+          },
+        })
+      end)
+      if not ok_preview then
+        fail('a thread preview with a line break crashed: ' .. tostring(preview_err))
+      end
+      local rows = vim.api.nvim_buf_get_lines(multiline_buf, 0, -1, false)
+      local saw_mina, saw_task = false, false
+      for _, row in ipairs(rows) do
+        if row:find('\n', 1, true) or row:find('\r', 1, true) then
+          fail('a thread preview kept a line break inside one row: ' .. table.concat(rows, ' | '))
+        end
+        if row == 'mina' then
+          saw_mina = true
+        end
+        if row == 'did the task' then
+          saw_task = true
+        end
+      end
+      if not saw_mina or not saw_task then
+        fail('a thread preview dropped a line break: ' .. table.concat(rows, ' | '))
+      end
+      preview.teardown()
+      vim.wait(2000, function()
+        return #new_calls(before) > 0
+      end, 20)
+    end)()
+
     action_state.set_selected_entry(both_rows[1])
     actions.selected(0)
     if state.view_mode ~= 'thread' then
