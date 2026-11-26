@@ -75,6 +75,9 @@ local state = {
   -- Stay on the newest line until the reader moves up.
   follow_bottom = true,
   rendering = false,
+
+  -- Timestamp to keep on screen after a search. Nil for an ordinary open.
+  focus_ts = nil,
 }
 
 -- Assigned while the jump list is built below. M.open records the restored chat.
@@ -306,10 +309,11 @@ function M.setup_message_buffer()
     M.sync_selected_message()
   end, opts)
   vim.keymap.set('n', 'r', function()
+    local reload = { force = true, focus_ts = state.focus_ts }
     if state.view_mode == 'thread' then
-      M.refresh_thread({ force = true })
+      M.refresh_thread(reload)
     else
-      M.refresh_messages({ force = true })
+      M.refresh_messages(reload)
     end
   end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
@@ -1099,7 +1103,12 @@ local function activate_channel(channel, opts)
   state.thread_ts = nil
   state.is_thread_reply = false
   state.selected_message = nil
+  state.focus_ts = nil
   state.follow_bottom = true
+  if type(opts) == 'table' and opts.focus_ts ~= nil and opts.focus_ts ~= '' then
+    state.focus_ts = tostring(opts.focus_ts)
+    state.follow_bottom = false
+  end
   M.refresh_messages(opts)
   M.update_location_bar()
 end
@@ -1112,6 +1121,7 @@ local function activate_thread(channel, parent, origin, opts)
   state.thread_ts = nil
   state.is_thread_reply = false
   state.selected_message = nil
+  state.focus_ts = nil
   state.follow_bottom = true
   state.mark_thread_on_load = true
   state.view_mode = 'thread'
@@ -1121,6 +1131,11 @@ local function activate_thread(channel, parent, origin, opts)
     refresh.latest = opts.latest
     refresh.inclusive = opts.inclusive
     refresh.limit = opts.limit
+    refresh.focus_ts = opts.focus_ts
+    if opts.focus_ts ~= nil and opts.focus_ts ~= '' then
+      state.focus_ts = tostring(opts.focus_ts)
+      state.follow_bottom = false
+    end
   end
   M.refresh_thread(refresh)
 end
@@ -1175,22 +1190,21 @@ function M.open_search_hit(match)
   local parent_ts = search_reply_parent(match)
   if parent_ts then
     local origin = state.view_mode == 'threads' and 'threads' or 'channel'
-    -- Replies come back oldest first. A latest timestamp still returns the
-    -- first page, so a later reply is missing. Ask for this timestamp only.
-    -- The parent text comes from that response, not from the reply.
+    -- Load the thread from its start through the replies after this one,
+    -- then put the cursor on the match. A single timestamp window would
+    -- hide everything sent later.
     activate_thread(channel, {
       ts = parent_ts,
       thread_ts = parent_ts,
     }, origin, {
       force = true,
-      oldest = ts,
-      latest = ts,
-      inclusive = true,
+      focus_ts = ts,
     })
   else
-    -- History comes back newest first. End the window on this timestamp so
-    -- the match is the last line and the chat scrolls to it.
-    activate_channel(channel, { force = true, latest = ts, inclusive = true })
+    -- Load the latest history, and older pages until this message is
+    -- included, then put the cursor on it. Stopping at its timestamp hides
+    -- every message sent after it.
+    activate_channel(channel, { force = true, focus_ts = ts })
   end
   remember_chat()
 end
@@ -1602,11 +1616,99 @@ end
 -- newest loaded timestamp is unchanged. Pass force to fetch again.
 -- :e on any Slack pane. Same fetch as r: the open thread, or the channel.
 function M.reload_chat()
+  local reload = { force = true, focus_ts = state.focus_ts }
   if state.view_mode == 'thread' and state.thread_parent then
-    M.refresh_thread({ force = true })
+    M.refresh_thread(reload)
   else
-    M.refresh_messages({ force = true })
+    M.refresh_messages(reload)
   end
+end
+
+-- Pages walked so a search hit older than the newest page still comes back
+-- with every message sent after it. A busy channel does not load forever.
+local SEARCH_HISTORY_PAGES = 20
+local SEARCH_THREAD_PAGES = 30
+
+local function message_ts(msg)
+  if type(msg) ~= 'table' or msg.ts == nil or msg.ts == '' then
+    return nil
+  end
+  return tostring(msg.ts)
+end
+
+local function list_has_ts(list, ts)
+  for _, msg in ipairs(list) do
+    if message_ts(msg) == ts then
+      return true
+    end
+  end
+  return false
+end
+
+-- History pages arrive newest first. Turn the whole walk oldest first.
+local function chronological(newest_first)
+  local out = {}
+  local seen = {}
+  for i = #newest_first, 1, -1 do
+    local msg = newest_first[i]
+    local ts = message_ts(msg)
+    if not ts or not seen[ts] then
+      if ts then
+        seen[ts] = true
+      end
+      out[#out + 1] = msg
+    end
+  end
+  return out
+end
+
+local function focus_of(opts)
+  if type(opts) ~= 'table' or opts.focus_ts == nil or opts.focus_ts == '' then
+    return nil
+  end
+  return tostring(opts.focus_ts)
+end
+
+local function show_history(channel_id, messages, opts)
+  if M.message_dirty() and not opts.force then
+    return
+  end
+  state.fresh_history[channel_id] = newest_ts(messages)
+  state.messages = messages
+  state.loaded_channel_id = channel_id
+  if state.view_mode == 'threads' then
+    return
+  end
+  M.render_messages({
+    ignore_edits = opts.force,
+    scroll_bottom = opts.scroll_bottom,
+    focus_ts = opts.focus_ts,
+  })
+end
+
+local function show_thread(key, thread_ts, messages, opts)
+  if M.message_dirty() and not opts.force then
+    return
+  end
+  state.fresh_thread[key] = newest_ts(messages)
+  state.thread_messages = messages
+  state.loaded_thread_key = key
+  state.view_mode = 'thread'
+  -- The first reply row is the parent. A search hit only knew the reply.
+  local first = messages[1]
+  if type(first) == 'table' and state.thread_parent and tostring(first.ts) == tostring(thread_ts) then
+    state.thread_parent.text = first.text
+    state.thread_parent.user = first.user
+  end
+  if state.mark_thread_on_load then
+    state.mark_thread_on_load = false
+    require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
+  end
+  M.render_thread({
+    ignore_edits = opts.force,
+    scroll_bottom = opts.scroll_bottom,
+    focus_ts = opts.focus_ts,
+  })
 end
 
 function M.refresh_messages(opts)
@@ -1632,6 +1734,50 @@ function M.refresh_messages(opts)
   end
 
   local conversations = require('nvim-slack.api.conversations')
+  local focus = focus_of(opts)
+  if focus then
+    local collected = {}
+    local seen = {}
+    local function step(query, n)
+      local request = { limit = opts.limit or 100 }
+      if type(query) == 'table' then
+        request.cursor = query.cursor
+        request.latest = query.latest
+      end
+      conversations.history_page(channel_id, function(messages, error, info)
+        if not messages then
+          if #collected == 0 then
+            vim.notify('Failed to load messages: ' .. tostring(error), vim.log.levels.ERROR)
+            return
+          end
+        else
+          for _, msg in ipairs(messages) do
+            collected[#collected + 1] = msg
+          end
+        end
+        if list_has_ts(collected, focus) or n >= SEARCH_HISTORY_PAGES or not info or not info.has_more then
+          show_history(channel_id, chronological(collected), opts)
+          return
+        end
+        local cursor = info.cursor
+        if type(cursor) == 'string' and cursor ~= '' and not seen[cursor] then
+          seen[cursor] = true
+          step({ cursor = cursor }, n + 1)
+          return
+        end
+        local oldest = messages and messages[#messages]
+        local oldest_ts = message_ts(oldest)
+        if oldest_ts and not seen['latest:' .. oldest_ts] then
+          seen['latest:' .. oldest_ts] = true
+          step({ latest = oldest_ts }, n + 1)
+          return
+        end
+        show_history(channel_id, chronological(collected), opts)
+      end, request)
+    end
+    step(nil, 1)
+    return
+  end
 
   conversations.history(channel_id, function(messages, error)
     if not messages then
@@ -1639,16 +1785,7 @@ function M.refresh_messages(opts)
       return
     end
 
-    if M.message_dirty() and not opts.force then
-      return
-    end
-    state.fresh_history[channel_id] = newest_ts(messages)
-    state.messages = messages
-    state.loaded_channel_id = channel_id
-    if state.view_mode == 'threads' then
-      return
-    end
-    M.render_messages({ ignore_edits = opts.force, scroll_bottom = opts.scroll_bottom })
+    show_history(channel_id, messages, opts)
   end, {
     latest = opts.latest,
     oldest = opts.oldest,
@@ -1682,30 +1819,52 @@ function M.refresh_thread(opts)
   end
 
   local conversations = require('nvim-slack.api.conversations')
+  local focus = focus_of(opts)
+  if focus then
+    local collected = {}
+    local seen_ts = {}
+    local seen_cursor = {}
+    local function step(cursor, n)
+      conversations.replies(state.current_channel.id, thread_ts, function(messages, error, info)
+        if not messages then
+          if #collected == 0 then
+            vim.notify('Failed to load thread: ' .. tostring(error), vim.log.levels.ERROR)
+            return
+          end
+        else
+          for _, msg in ipairs(messages) do
+            local ts = message_ts(msg)
+            if not ts or not seen_ts[ts] then
+              if ts then
+                seen_ts[ts] = true
+              end
+              collected[#collected + 1] = msg
+            end
+          end
+        end
+        local next_cursor = info and info.cursor
+        if info and info.has_more and n < SEARCH_THREAD_PAGES and type(next_cursor) == 'string' and next_cursor ~= '' and not seen_cursor[next_cursor] then
+          seen_cursor[next_cursor] = true
+          step(next_cursor, n + 1)
+          return
+        end
+        show_thread(key, thread_ts, collected, opts)
+      end, {
+        limit = opts.limit or 100,
+        cursor = cursor,
+      })
+    end
+    step(nil, 1)
+    return
+  end
+
   conversations.replies(state.current_channel.id, thread_ts, function(messages, error)
     if not messages then
       vim.notify('Failed to load thread: ' .. tostring(error), vim.log.levels.ERROR)
       return
     end
 
-    if M.message_dirty() and not opts.force then
-      return
-    end
-    state.fresh_thread[key] = newest_ts(messages)
-    state.thread_messages = messages
-    state.loaded_thread_key = key
-    state.view_mode = 'thread'
-    -- The first reply row is the parent. A search hit only knew the reply.
-    local first = messages[1]
-    if type(first) == 'table' and state.thread_parent and tostring(first.ts) == tostring(thread_ts) then
-      state.thread_parent.text = first.text
-      state.thread_parent.user = first.user
-    end
-    if state.mark_thread_on_load then
-      state.mark_thread_on_load = false
-      require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
-    end
-    M.render_thread({ ignore_edits = opts.force, scroll_bottom = opts.scroll_bottom })
+    show_thread(key, thread_ts, messages, opts)
   end, {
     latest = opts.latest,
     oldest = opts.oldest,
@@ -2015,6 +2174,9 @@ function M.render_messages(opts)
 
   if opts.view then
     restore_message_view(opts.view)
+  elseif opts.focus_ts then
+    state.follow_bottom = false
+    M.scroll_to_ts(opts.focus_ts)
   elseif opts.preserve_view then
     restore_message_view(saved)
   elseif opts.scroll_bottom or state.follow_bottom ~= false then
@@ -2072,6 +2234,34 @@ function M.scroll_messages_bottom()
   -- including when the composer is the current window.
   local text = vim.api.nvim_buf_get_lines(buf, line_count - 1, line_count, false)[1] or ''
   pcall(vim.api.nvim_win_set_cursor, win, { line_count, #text })
+end
+
+-- Put a search hit on screen. Messages after it stay in the buffer.
+function M.scroll_to_ts(ts)
+  local want = tostring(ts or '')
+  local win = state.messages_win
+  local buf = state.messages_buf
+  if want == '' or not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    M.scroll_messages_bottom()
+    return
+  end
+  local line
+  for _, rec in ipairs(state.message_records or {}) do
+    if tostring(rec.ts) == want and rec.header_line then
+      line = rec.header_line
+      break
+    end
+  end
+  if not line then
+    M.scroll_messages_bottom()
+    return
+  end
+  local count = vim.api.nvim_buf_line_count(buf)
+  line = math.max(1, math.min(count, line))
+  pcall(vim.api.nvim_win_set_cursor, win, { line, 0 })
+  pcall(vim.api.nvim_win_call, win, function()
+    vim.cmd('normal! zz')
+  end)
 end
 
 function M.paint_input_prompt()
@@ -2935,6 +3125,9 @@ function M.render_thread(opts)
 
   if opts.preserve_view then
     restore_message_view(saved)
+  elseif opts.focus_ts then
+    state.follow_bottom = false
+    M.scroll_to_ts(opts.focus_ts)
   elseif opts.scroll_bottom or state.follow_bottom ~= false then
     if opts.scroll_bottom then
       state.follow_bottom = true
@@ -2987,6 +3180,7 @@ function M.go_back()
     state.mark_thread_on_load = false
     state.view_mode = 'channel'
     state.thread_origin = nil
+    state.focus_ts = nil
     state.follow_bottom = true
     -- A thread opened from search can belong to a channel whose history was
     -- never loaded. Rendering state.messages would paint the previous chat.

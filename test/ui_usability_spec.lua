@@ -188,7 +188,13 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_SEARCH
             {"type": "message", "user": "U_ZED", "text": "older search context", "ts": "1800000000.000100"},
         ]})
     else:
-        body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"search channel without the hit","ts":"11.000"}]}'
+        newer = []
+        for i in range(40, 0, -1):
+            newer.append({"type": "message", "user": "U_ZED", "text": "newer deploy note %d" % i, "ts": "1800000003.%06d" % i})
+        body = json.dumps({"ok": True, "has_more": False, "messages": newer + [
+            {"type": "message", "user": "U_ZED", "text": "ship the deploy notes tonight", "ts": "1800000001.000100"},
+            {"type": "message", "user": "U_ZED", "text": "older search context", "ts": "1800000000.000100"},
+        ]})
 elif "conversations.history" in text_argv and slack_form("channel") == "C_THREAD":
     body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"billing channel root","ts":"1800000009.000100"}]}'
 elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD":
@@ -214,17 +220,31 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
             "ts": reply_ts,
             "thread_ts": parent_ts,
         })
+        for i in range(1, 41):
+            replies.append({
+                "type": "message",
+                "user": "U_ZED",
+                "text": "later billing note %d" % i,
+                "ts": "1800000012.%06d" % i,
+                "thread_ts": parent_ts,
+            })
         oldest = slack_form("oldest")
         latest = slack_form("latest")
         inclusive = slack_form("inclusive") == "true"
-        # Replies are oldest first, so latest alone is the first page and this
-        # reply is not on it. Include it only when both bounds are its ts.
+        thread = [parent] + replies
+        # A window of only this reply hides everything sent after it.
         if oldest == reply_ts and latest == reply_ts and inclusive:
-            target = replies[len(replies) - 1]
-            page = [target]
+            target = replies[len(replies) - 41]
+            body = json.dumps({"ok": True, "has_more": False, "messages": [parent, target]})
+        elif slack_form("cursor") == "billing-tail":
+            body = json.dumps({"ok": True, "has_more": False, "messages": thread[100:]})
         else:
-            page = replies[:99]
-        body = json.dumps({"ok": True, "messages": [parent] + page})
+            body = json.dumps({
+                "ok": True,
+                "has_more": True,
+                "response_metadata": {"next_cursor": "billing-tail"},
+                "messages": thread[:100],
+            })
 elif "files.slack.com/upload" in text_argv:
     body = "OK"
 elif "files.getUploadURLExternal" in text_argv:
@@ -3233,9 +3253,16 @@ return M
   if table.concat(chat_lines(), '\n') == before_text then
     fail('enter left the previous chat on screen')
   end
+  local opened_chat = table.concat(chat_lines(), '\n')
+  if not opened_chat:find('newer deploy note', 1, true) or not opened_chat:find('older search context', 1, true) then
+    fail('opening the hit hid the rest of the chat: ' .. opened_chat)
+  end
   local history = body_has(new_calls(seen), 'conversations.history', 'C_SEARCH')
-  if not history or not history:find('latest=1800000001.000100', 1, true) or not history:find('inclusive=true', 1, true) then
-    fail('opening the hit did not load the window that contains it')
+  if not history then
+    fail('opening the hit did not load the chat')
+  end
+  if history:find('latest=1800000001.000100', 1, true) then
+    fail('opening the hit stopped the history at that message')
   end
 
   press_search()
@@ -3280,12 +3307,24 @@ return M
   if not bar:find('billing thread started', 1, true) or bar:find('the billing reply you wanted', 1, true) then
     fail('the thread title used the reply: ' .. bar)
   end
-  local replies_call = body_has(new_calls(seen), 'conversations.replies', 'C_THREAD')
-  if not replies_call
-      or not replies_call:find('oldest=1800000011.000200', 1, true)
-      or not replies_call:find('latest=1800000011.000200', 1, true)
-      or not replies_call:find('inclusive=true', 1, true) then
-    fail('opening the reply did not ask for that reply')
+  local thread_text = table.concat(chat_lines(), '\n')
+  if not thread_text:find('billing thread started', 1, true) or not thread_text:find('later billing note', 1, true) then
+    fail('opening the reply hid the rest of the thread: ' .. thread_text)
+  end
+  local saw_page = false
+  local narrowed = false
+  for _, body in ipairs(new_calls(seen)) do
+    if body:find('conversations.replies', 1, true) and body:find('C_THREAD', 1, true) then
+      if body:find('oldest=1800000011.000200', 1, true) and body:find('latest=1800000011.000200', 1, true) then
+        narrowed = true
+      end
+      if body:find('cursor=billing-tail', 1, true) then
+        saw_page = true
+      end
+    end
+  end
+  if narrowed or not saw_page then
+    fail('opening the reply did not load the messages after it')
   end
 
   local back_seen = call_set()

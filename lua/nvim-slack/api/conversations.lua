@@ -78,6 +78,40 @@ function M.history(channel_id, callback, options)
   end, transport_opts(options))
 end
 
+local function page_info(data)
+  local meta = type(data.response_metadata) == 'table' and data.response_metadata or {}
+  local cursor = meta.next_cursor
+  if type(cursor) ~= 'string' or cursor == '' then
+    cursor = nil
+  end
+  return {
+    has_more = data.has_more == true,
+    cursor = cursor,
+  }
+end
+
+-- One history page, newest first, as Slack sends it. The third callback
+-- argument is { has_more, cursor }. has_more stays out of the error slot.
+function M.history_page(channel_id, callback, options)
+  options = options or {}
+
+  return api.api_request('conversations.history', {
+    channel = channel_id,
+    limit = options.limit or 100,
+    oldest = options.oldest,
+    latest = options.latest,
+    inclusive = options.inclusive and 'true' or nil,
+    cursor = options.cursor,
+  }, function(data, error)
+    if error then
+      callback(nil, error)
+      return
+    end
+
+    callback(data.messages or {}, nil, page_info(data))
+  end, transport_opts(options))
+end
+
 -- Get conversation info
 function M.info(channel_id, callback)
   api.api_request('conversations.info', {
@@ -146,6 +180,7 @@ function M.replies(channel_id, thread_ts, callback, options)
     oldest = options.oldest,
     latest = options.latest,
     inclusive = options.inclusive and 'true' or nil,
+    cursor = options.cursor,
   }, function(data, error)
     if error then
       callback(nil, error)
@@ -154,7 +189,8 @@ function M.replies(channel_id, thread_ts, callback, options)
 
     -- Messages come in chronological order for threads.
     -- Second argument is an error string, not Slack's has_more boolean.
-    callback(data.messages or {})
+    -- The third argument is { has_more, cursor } for a caller that pages.
+    callback(data.messages or {}, nil, page_info(data))
   end, transport_opts(options))
 end
 
