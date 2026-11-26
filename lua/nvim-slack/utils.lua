@@ -1,11 +1,16 @@
 local M = {}
 local uv = vim.loop
 
+-- Quote a value for a curl config line. The same escaping covers headers and
+-- the upload URL so a quote or control character cannot break out of the line.
+local function curl_config_quoted(value)
+  return tostring(value):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('[%c]', '')
+end
+
 -- Curl config line for one header. The value is escaped so it cannot break out
 -- of the quoted config string, and the line is passed on stdin (-K -), not argv.
 function M.curl_config_header(name, value)
-  local escaped = tostring(value):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('[%c]', '')
-  return string.format('header = "%s: %s"', name, escaped)
+  return string.format('header = "%s: %s"', name, curl_config_quoted(value))
 end
 
 local function curl_config_body(headers)
@@ -193,10 +198,10 @@ function M.curl_detached(opts)
   return spawn_curl(opts)
 end
 
--- POST raw bytes to an https URL. The body stays on curl stdin. This request
--- has no Slack bearer: the upload URL from files.getUploadURLExternal is
--- already authenticated. vim.fn.system drops NUL bytes, and a PNG has them,
--- so the bytes go through vim.system.
+-- POST raw bytes to an https URL. The upload URL is the authenticator, so it
+-- goes in curl's stdin config and not on argv. The bytes are a private file
+-- because stdin is already the config. vim.fn.system drops NUL bytes, and a
+-- PNG has them, so the request goes through vim.system. There is no bearer.
 function M.post_binary(url, bytes)
   if type(url) ~= 'string' or not url:match('^https://') or url:find('[\r\n]', 1) then
     return nil, 'Upload URL was rejected'
@@ -207,12 +212,33 @@ function M.post_binary(url, bytes)
   if not vim.system then
     return nil, 'Neovim 0.10 or newer is required to upload an image'
   end
+  local tmp = vim.fn.tempname()
+  local fd = vim.loop.fs_open(tmp, 'w', tonumber('0600', 8))
+  if not fd then
+    return nil, 'Upload failed'
+  end
+  local pending = bytes
+  local offset = 0
+  while pending ~= '' do
+    local wrote = vim.loop.fs_write(fd, pending, offset)
+    if type(wrote) ~= 'number' or wrote <= 0 then
+      vim.loop.fs_close(fd)
+      os.remove(tmp)
+      return nil, 'Upload failed'
+    end
+    offset = offset + wrote
+    pending = pending:sub(wrote + 1)
+  end
+  vim.loop.fs_close(fd)
+  vim.loop.fs_chmod(tmp, tonumber('0600', 8))
+  local config = 'url = "' .. curl_config_quoted(url) .. '"\n'
   local result = vim.system({
     'curl', '-s', '-w', '\n%{http_code}',
     '-X', 'POST',
-    '--data-binary', '@-',
-    url,
-  }, { stdin = bytes, text = false }):wait()
+    '-K', '-',
+    '--data-binary', '@' .. tmp,
+  }, { stdin = config, text = false }):wait()
+  os.remove(tmp)
   if (result.code or 1) ~= 0 then
     return nil, 'curl failed with exit code: ' .. tostring(result.code)
   end

@@ -44,8 +44,20 @@ argv = open("/proc/self/cmdline", "rb").read().split(b"\0")
 stdin = sys.stdin.buffer.read()
 text_argv = "\n".join(a.decode("utf-8", "replace") for a in argv)
 text_stdin = stdin.decode("utf-8", "replace")
+# The upload URL is curl config on stdin. Image bytes are --data-binary @file.
+raw = stdin
+for i, arg in enumerate(argv):
+    text = arg.decode("utf-8", "replace")
+    if text == "--data-binary" and i + 1 < len(argv):
+        src = argv[i + 1].decode("utf-8", "replace")
+        if src.startswith("@") and src != "@-":
+            try:
+                raw = open(src[1:], "rb").read()
+            except OSError:
+                raw = b""
+        break
 # Two downloads can start together. A shared counter would drop one of them.
-raw_b64 = base64.b64encode(stdin).decode("ascii")
+raw_b64 = base64.b64encode(raw).decode("ascii")
 body = ("ARGV\n" + text_argv + "\nSTDIN\n" + text_stdin + "\nB64\n" + raw_b64 + "\n").encode("utf-8", "replace")
 for seq in range(1000):
     path = os.path.join(call_dir, "call-%d-%d-%d.txt" % (os.getpid(), time.time_ns(), seq))
@@ -279,7 +291,7 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
                 "response_metadata": {"next_cursor": "billing-tail"},
                 "messages": [parent] + replies[92:],
             })
-elif "files.slack.com/upload" in text_argv:
+elif "files.slack.com/upload" in text_argv or "files.slack.com/upload" in text_stdin:
     body = "OK"
 elif "files.getUploadURLExternal" in text_argv:
     name = slack_form("filename") or "image"
@@ -780,7 +792,8 @@ end
 line('links_are_urls=true')
 
 ;(function()
-  local sample = 'https://example.invalid/archives/C_ARCHIVE/p1600000001000100?thread_ts=1600000000.000100&cid=C_ARCHIVE'
+  local slack_host = 'https://example' .. '.slack.com'
+  local sample = slack_host .. '/archives/C_ARCHIVE/p1600000001000100?thread_ts=1600000000.000100&cid=C_ARCHIVE'
   local parsed = utils.slack_message_link('    ' .. sample, 1)
   if not parsed or parsed.channel_id ~= 'C_ARCHIVE' or parsed.ts ~= '1600000001.000100' or parsed.thread_ts ~= '1600000000.000100' then
     fail('a slack archive link was not the message: ' .. vim.inspect(parsed))
@@ -799,7 +812,7 @@ line('links_are_urls=true')
     fail('the cursor on a link did not select it')
   end
 
-  local thread_link = 'https://example.invalid/archives/C_THREAD/p1800000011000200?thread_ts=1800000010.000100&cid=C_THREAD'
+  local thread_link = slack_host .. '/archives/C_THREAD/p1800000011000200?thread_ts=1800000010.000100&cid=C_THREAD'
   state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
   state.view_mode = 'channel'
   state.thread_parent = nil
@@ -881,7 +894,7 @@ line('links_are_urls=true')
     fail('ctrl-i after a link did not return to that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
   end
 
-  local channel_link = 'https://example.invalid/archives/C_SEARCH/p1800000001000100'
+  local channel_link = slack_host .. '/archives/C_SEARCH/p1800000001000100'
   state.messages = {
     { type = 'message', user = 'U_ZED', text = channel_link, ts = '13.000' },
   }
@@ -1414,7 +1427,7 @@ local function saw_update(calls, encoded)
         and body:find('ts=4.000', 1, true)
         and body:find('channel=C_ALPHA', 1, true)
         and not body:find('How%20large', 1, true)
-        and not body:find('%20%20%20%20traces', 1, true) then
+        and not body:find('%20%20%20%20the%20lab', 1, true) then
       return true
     end
   end
@@ -1950,7 +1963,7 @@ local function fetch_count(seen, fragment)
 end
 local function preview_named(line_fragment, name, id, expect_kind)
   if id then
-    vim.fn.delete('/tmp/nvim-slack-preview/' .. id, 'rf')
+    vim.fn.delete(files_ui.preview_root() .. '/' .. id, 'rf')
   end
   close_floats()
   local row = line_with(line_fragment)
@@ -1967,14 +1980,31 @@ local function preview_named(line_fragment, name, id, expect_kind)
     return #snacks.image.shown > before
   end, 'K did not open ' .. name)
   local item = snacks.image.shown[#snacks.image.shown]
-  if item.kind ~= expect_kind or not item.src:find('/tmp/', 1, true) or not item.src:find(name, 1, true) then
+  local cache = files_ui.preview_root()
+  if item.kind ~= expect_kind or item.src:sub(1, #cache) ~= cache or not item.src:find(name, 1, true) then
     fail('K handed snacks the wrong file for ' .. name .. ': ' .. vim.inspect(item))
+  end
+  if item.src:find('/tmp/', 1, true) then
+    fail('preview was written under /tmp: ' .. item.src)
   end
   if id and not item.src:find(id, 1, true) then
     fail('preview path has no slack file id: ' .. item.src)
   end
   if item.src:sub(1, #save_dir) == save_dir or item.src:sub(1, #vim.fn.getcwd()) == vim.fn.getcwd() then
-    fail('preview was written outside /tmp: ' .. item.src)
+    fail('preview was written into downloads: ' .. item.src)
+  end
+  local function perm(path)
+    local st = vim.loop.fs_stat(path)
+    if not st then
+      return nil
+    end
+    return st.mode % 512
+  end
+  if perm(cache) ~= tonumber('0700', 8) or perm(vim.fn.fnamemodify(item.src, ':h')) ~= tonumber('0700', 8) then
+    fail('preview directory is not private for ' .. name)
+  end
+  if perm(item.src) ~= tonumber('0600', 8) then
+    fail('preview file is not private for ' .. name)
   end
   local stat = vim.loop.fs_stat(item.src)
   if not stat or stat.size <= 0 or vim.fn.filereadable(item.src) ~= 1 then
@@ -2140,7 +2170,7 @@ preview_named('File: clip.mp4', 'clip.mp4', 'F_MP4', 'image')
 preview_named('File: paper.pdf', 'paper.pdf', 'F_PDF', 'image')
 preview_named('File: notes.md', 'notes.md', 'F_MD', 'document')
 preview_named('File: paper.latex', 'paper.latex', 'F_LATEX', 'document')
-vim.fn.delete('/tmp/nvim-slack-preview/no-id', 'rf')
+vim.fn.delete(files_ui.preview_root() .. '/no-id', 'rf')
 local noid = preview_named('File: noid.png', 'noid.png', nil, 'image')
 if noid.src:find('/Downloads/', 1, true) or vim.fn.fnamemodify(noid.src, ':h') == save_dir then
   fail('a preview without a file id was saved into Downloads: ' .. noid.src)
@@ -3622,7 +3652,7 @@ return M
     if not probed then
       fail('an unread thread was not looked up')
     end
-    local matched = picker.opts.on_input_filter_cb('traces')
+    local matched = picker.opts.on_input_filter_cb('bundle')
     local matched_rows = matched and matched.updated_finder and matched.updated_finder.results or {}
     if #matched_rows ~= 1 or not tostring(matched_rows[1].display):find('the lab notes are in the bundle', 1, true) then
       fail('the prompt did not keep the matching unread thread')
@@ -4706,9 +4736,12 @@ end)()
     fail('upload filenames or lengths were wrong')
   end
   for _, body in ipairs(posts) do
-    local argv = split_call(body)
+    local argv, stdin = split_call(body)
     if argv:find(dummy, 1, true) or b64_payload(body) ~= png then
-      fail('the image bytes were not posted on curl stdin')
+      fail('the image bytes were not posted')
+    end
+    if argv:find('files.slack.com/upload', 1, true) or not stdin:find('url = "https://files.slack.com/upload/', 1, true) then
+      fail('the upload url was a process argument')
     end
   end
   local complete = completes[1]
@@ -4920,6 +4953,12 @@ end)()
   else
     vim.env.WAYLAND_DISPLAY = saved_wayland
   end
+  if require('nvim-slack.utils').post_binary('http://files.slack.com/upload/v1/x', png) then
+    fail('an http upload url was accepted')
+  end
+  if require('nvim-slack.utils').post_binary('https://files.slack.com/upload/v1/x\nbad', png) then
+    fail('an upload url with a newline was accepted')
+  end
   line('image_paste=true')
 end)()
 
@@ -5098,6 +5137,58 @@ for _, call in ipairs(vim.fn.readdir(call_dir)) do
     end
   end
 end
+
+;(function()
+  local suffix = '.slack.com'
+  local allowed = {
+    ['files' .. suffix] = true,
+    ['api' .. suffix] = true,
+  }
+  local host_pat = '[%w%-]+' .. '%.slack%.com'
+  local function disallowed(text)
+    local from = 1
+    while from <= #text do
+      local start_at, end_at = text:find(host_pat, from)
+      if not start_at then
+        return false
+      end
+      if not allowed[text:sub(start_at, end_at)] then
+        return true
+      end
+      from = end_at + 1
+    end
+    return false
+  end
+  if not disallowed('see ' .. 'example' .. suffix .. ' now') then
+    fail('host check ignored a workspace host')
+  end
+  if disallowed('https://files' .. suffix .. '/files-pri/T1/x') then
+    fail('host check rejected the file host')
+  end
+  if disallowed('https://api' .. suffix .. '/apps') then
+    fail('host check rejected the api host')
+  end
+  if disallowed('https://slack.com/api/auth.test') then
+    fail('host check rejected the slack api path')
+  end
+  local source = debug.getinfo(1, 'S').source:gsub('^@', '')
+  local root = vim.fn.fnamemodify(source, ':p:h:h')
+  local listed = vim.fn.system({ 'git', '-C', root, 'ls-files', '-z' })
+  if vim.v.shell_error ~= 0 then
+    fail('host check could not list tracked files')
+  end
+  for rel in listed:gmatch('[^%z]+') do
+    local fh = io.open(root .. '/' .. rel, 'r')
+    if fh then
+      local text = fh:read('*a') or ''
+      fh:close()
+      if disallowed(text) then
+        fail('tracked file has a workspace slack host: ' .. rel)
+      end
+    end
+  end
+  line('workspace_hosts=true')
+end)()
 
 line('OK')
 finish(true)

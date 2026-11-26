@@ -535,6 +535,49 @@ local function report_done(job, path)
   pcall(cb, path)
 end
 
+local FILE_MODE = tonumber('0600', 8)
+local DIR_MODE = tonumber('0700', 8)
+
+local function preview_root()
+  return vim.fn.stdpath('cache') .. '/nvim-slack/preview'
+end
+
+function M.preview_root()
+  return preview_root()
+end
+
+local function under_preview(path)
+  if type(path) ~= 'string' or path == '' then
+    return false
+  end
+  local root = preview_root()
+  return path == root or path:sub(1, #root + 1) == root .. '/'
+end
+
+-- The cache directory is private to this user. chmod fixes a directory that
+-- already existed with a wider mode, and every parent under the preview root.
+local function lock_preview_dir(dir)
+  if type(dir) ~= 'string' or dir == '' then
+    return
+  end
+  if vim.fn.isdirectory(dir) == 0 then
+    vim.fn.mkdir(dir, 'p', DIR_MODE)
+  end
+  local root = preview_root()
+  if dir ~= root and dir:sub(1, #root + 1) ~= root .. '/' then
+    return
+  end
+  vim.loop.fs_chmod(root, DIR_MODE)
+  if dir == root then
+    return
+  end
+  local current = root
+  for part in dir:sub(#root + 2):gmatch('[^/]+') do
+    current = current .. '/' .. part
+    vim.loop.fs_chmod(current, DIR_MODE)
+  end
+end
+
 local function settle(job, ok, err)
   if job.settled then
     return
@@ -560,6 +603,10 @@ local function settle(job, ok, err)
       job.status = 'saved'
       job.done_at = vim.loop.now()
       saved = job.path
+      if under_preview(saved) then
+        vim.loop.fs_chmod(saved, FILE_MODE)
+        lock_preview_dir(vim.fn.fnamemodify(saved, ':h'))
+      end
     end
   end
   paint()
@@ -641,7 +688,9 @@ local function track(file, opts)
     path = unique_path(dir, safe_name(file.name))
   else
     local parent = vim.fn.fnamemodify(path, ':h')
-    if vim.fn.isdirectory(parent) == 0 then
+    if under_preview(path) then
+      lock_preview_dir(parent)
+    elseif vim.fn.isdirectory(parent) == 0 then
       vim.fn.mkdir(parent, 'p')
     end
   end
@@ -689,9 +738,8 @@ local function finish_download(opts, path)
   end
 end
 
--- Preview bytes live here, one directory per Slack file id. Enter does not
--- write this tree. A copy is reused only when it is a non-empty file.
-local PREVIEW_ROOT = '/tmp/nvim-slack-preview'
+-- Preview bytes live under Neovim's cache, one directory per Slack file id.
+-- Enter does not write this tree. A copy is reused only when it is a non-empty file.
 local preview_waiters = {}
 
 local function safe_id(id)
@@ -710,7 +758,7 @@ function M.preview_path(file)
   if not id then
     return nil
   end
-  return PREVIEW_ROOT .. '/' .. id .. '/' .. safe_name(file.name or id)
+  return preview_root() .. '/' .. id .. '/' .. safe_name(file.name or id)
 end
 
 local function copy_ready(path)
@@ -721,13 +769,14 @@ local function copy_ready(path)
   return stat and stat.type == 'file' and (stat.size or 0) > 0
 end
 
--- Fetch a hosted file into /tmp so it can be shown. The same id reuses the
--- copy, and a second request while that fetch is running waits for it.
+-- Fetch a hosted file into the cache so it can be shown. The same id reuses
+-- the copy, and a second request while that fetch is running waits for it.
 function M.ensure_preview(file, on_done)
   on_done = on_done or function() end
+  lock_preview_dir(preview_root())
   local path = M.preview_path(file)
   if not path then
-    path = PREVIEW_ROOT .. '/no-id/' .. safe_name(file and file.name or 'preview')
+    path = preview_root() .. '/no-id/' .. safe_name(file and file.name or 'preview')
   elseif copy_ready(path) then
     pcall(on_done, path)
     return
