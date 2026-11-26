@@ -237,7 +237,7 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
                 "type": "message",
                 "user": "U_ZED",
                 "text": "filler reply %d" % i,
-                "ts": "1800000010.%06d" % i,
+                "ts": "1800000010.%06d" % (i + 200),
                 "thread_ts": parent_ts,
             })
         replies.append({
@@ -264,13 +264,14 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_THREAD
             target = replies[len(replies) - 41]
             body = json.dumps({"ok": True, "has_more": False, "messages": [parent, target]})
         elif slack_form("cursor") == "billing-tail":
-            body = json.dumps({"ok": True, "has_more": False, "messages": thread[100:]})
+            # The cursor page is the older replies. Slack's first page is the newest window.
+            body = json.dumps({"ok": True, "has_more": False, "messages": [parent] + replies[:92]})
         else:
             body = json.dumps({
                 "ok": True,
                 "has_more": True,
                 "response_metadata": {"next_cursor": "billing-tail"},
-                "messages": thread[:100],
+                "messages": [parent] + replies[92:],
             })
 elif "files.slack.com/upload" in text_argv:
     body = "OK"
@@ -822,6 +823,13 @@ line('links_are_urls=true')
       and tostring(state.selected_message.ts) == '1800000011.000200'
   end, 20) then
     fail('enter on a thread link did not open that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
+  end
+  local opened = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  local early = opened:find('filler reply 1', 1, true)
+  local hit = opened:find('the billing reply you wanted', 1, true)
+  local later = opened:find('later billing note 1', 1, true)
+  if not early or not hit or not later or early > hit or hit > later then
+    fail('a thread link left older replies under the newest message')
   end
   ui.jump_chat(-1)
   local returned = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')

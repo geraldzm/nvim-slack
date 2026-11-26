@@ -1712,6 +1712,27 @@ local function chronological(newest_first)
   return out
 end
 
+-- The first replies page is the parent plus the newest replies. The next
+-- cursor page is older replies, still oldest-first inside the page. Appending
+-- those pages leaves the older replies under the newest message.
+local function ordered_messages(list)
+  local out = {}
+  local seen = {}
+  for _, msg in ipairs(list or {}) do
+    local ts = message_ts(msg)
+    if not ts or not seen[ts] then
+      if ts then
+        seen[ts] = true
+      end
+      out[#out + 1] = msg
+    end
+  end
+  table.sort(out, function(a, b)
+    return (tonumber(message_ts(a)) or 0) < (tonumber(message_ts(b)) or 0)
+  end)
+  return out
+end
+
 local function focus_of(opts)
   if type(opts) ~= 'table' or opts.focus_ts == nil or opts.focus_ts == '' then
     return nil
@@ -1908,7 +1929,7 @@ function M.refresh_thread(opts)
           step(next_cursor, n + 1)
           return
         end
-        show_thread(key, thread_ts, collected, opts)
+        show_thread(key, thread_ts, ordered_messages(collected), opts)
       end, {
         limit = opts.limit or 100,
         cursor = cursor,
