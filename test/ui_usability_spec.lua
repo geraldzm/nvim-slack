@@ -1342,7 +1342,7 @@ end
 vim.api.nvim_win_set_cursor(state.messages_win, { own_line, 4 })
 ui.sync_selected_message()
 vim.api.nvim_buf_set_lines(state.messages_buf, own_line - 1, own_line, false, {
-  '    the lab notes cover the relevant runs',
+  '  the lab notes cover the relevant runs',
 })
 vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
 if not ui.message_dirty() then
@@ -1440,7 +1440,7 @@ vim.cmd('stopinsert')
 ui.begin_message_edit('o')
 vim.cmd('stopinsert')
 local opened = vim.api.nvim_win_get_cursor(state.messages_win)[1]
-vim.api.nvim_buf_set_lines(state.messages_buf, opened - 1, opened, false, { '    sent in the annex too' })
+vim.api.nvim_buf_set_lines(state.messages_buf, opened - 1, opened, false, { '  sent in the annex too' })
 vim.api.nvim_exec_autocmds('TextChanged', { buffer = state.messages_buf })
 if not table.concat(chat_lines(), '\n'):find('sent in the annex too', 1, true) then
   fail('a new line in your message was rejected')
@@ -1825,7 +1825,7 @@ if not preview_text:find('File: shot.png  150 KB', 1, true) then
   fail('image file line changed: ' .. preview_text)
 end
 local shot_row = line_with('File: shot.png  150 KB')
-if not shot_row or chat_lines()[shot_row] ~= '    File: shot.png  150 KB' then
+if not shot_row or chat_lines()[shot_row] ~= '  File: shot.png  150 KB' then
   fail('file line is not the same indented text')
 end
 vim.api.nvim_set_current_win(state.messages_win)
