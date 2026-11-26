@@ -82,6 +82,8 @@ local state = {
 
 -- Assigned while the jump list is built below. M.open records the restored chat.
 local remember_chat
+local note_motion
+local watch_cursor_jumps
 
 local function newest_ts(messages)
   if not messages or #messages == 0 then
@@ -177,7 +179,7 @@ function M.open()
   remember_chat()
 end
 
--- Ctrl-O / Ctrl-I walk chats. The mapping runs after the key, so the key is
+-- Ctrl-O / Ctrl-I walk places. The mapping runs after the key, so the key is
 -- not typed into the chat or the composer. Count is read before the schedule.
 local function map_chat_jumps(buf)
   local opts = { buffer = buf, silent = true }
@@ -285,6 +287,7 @@ function M.setup_message_buffer()
     buffer = buf,
     callback = function()
       M.sync_selected_message()
+      note_motion()
     end,
   })
   vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
@@ -372,6 +375,7 @@ function M.setup_message_buffer()
   end
   map_chat_jumps(buf)
   map_message_search(buf)
+  watch_cursor_jumps()
 end
 
 -- Setup input buffer
@@ -1002,13 +1006,16 @@ function M.render_channels()
   vim.api.nvim_set_option_value('modifiable', false, { buf = state.channels_buf })
 end
 
--- Chats you have opened. Same rule as Neovim's jump list: the index is the
--- chat on screen, older chats sit behind it, newer chats sit ahead of it.
+-- Places in a chat. Same rule as Neovim's jump list: the index is the place
+-- on screen, older places sit behind it, newer places sit ahead of it.
+-- A jump inside one chat (gg) is its own place. j and k are not.
 -- Ctrl-O and Ctrl-I only move the index. Another visit drops the newer ones.
 -- The threads dialog is not a chat, so opening it does not store a visit.
 local chat_jumps = {}
 local chat_jump_at = 0
 local chat_jump_restore = false
+local chat_jump_quiet = false
+local chat_jump_mark = nil
 local CHAT_JUMP_LIMIT = 100
 
 local function chat_parent(parent)
@@ -1028,20 +1035,46 @@ local function chat_parent(parent)
   }
 end
 
--- The message on screen, so Ctrl-O can return to it and Ctrl-I can come back.
+-- The message under the cursor. focus_ts is only a fallback before the
+-- cursor has selected a message, so a later line in the same chat is kept.
 local function place_focus()
-  if state.focus_ts and state.focus_ts ~= '' then
-    return tostring(state.focus_ts)
-  end
   local ts = state.selected_message and state.selected_message.ts
   if ts and ts ~= '' then
     return tostring(ts)
   end
+  if state.focus_ts and state.focus_ts ~= '' then
+    return tostring(state.focus_ts)
+  end
   return nil
+end
+
+-- Line inside the current message. The buffer is rewritten when the chat
+-- changes, so a raw jumplist line number would point at the new chat.
+local function cursor_spot()
+  local win = state.messages_win
+  local buf = state.messages_buf
+  if not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local line = cursor[1]
+  local text = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+  local rec = state.selected_message
+  local header = rec and rec.header_line
+  local offset = line - 1
+  if header and header >= 1 and header <= line then
+    offset = line - header
+  end
+  return {
+    line_offset = offset,
+    line_text = text,
+    col = cursor[2],
+  }
 end
 
 local function chat_place()
   local focus_ts = place_focus()
+  local spot = cursor_spot()
   if state.view_mode == 'thread' and state.current_channel and state.current_channel.id then
     local parent = chat_parent(state.thread_parent)
     if not parent then
@@ -1055,6 +1088,9 @@ local function chat_place()
       parent = parent,
       origin = state.thread_origin,
       focus_ts = focus_ts,
+      line_offset = spot and spot.line_offset or nil,
+      line_text = spot and spot.line_text or nil,
+      col = spot and spot.col or nil,
     }
   end
   if state.view_mode == 'channel' and state.current_channel and state.current_channel.id then
@@ -1063,6 +1099,9 @@ local function chat_place()
       channel_id = state.current_channel.id,
       channel = state.current_channel,
       focus_ts = focus_ts,
+      line_offset = spot and spot.line_offset or nil,
+      line_text = spot and spot.line_text or nil,
+      col = spot and spot.col or nil,
     }
   end
   return nil
@@ -1078,18 +1117,25 @@ local function same_chat(a, b)
   return true
 end
 
-remember_chat = function()
-  if chat_jump_restore then
-    return
+-- Same chat at the same line. A second open of that line updates the entry.
+-- A different line is a new place.
+local function same_spot(a, b)
+  if not same_chat(a, b) then
+    return false
   end
-  local place = chat_place()
-  if not place then
-    return
+  if (a.focus_ts or '') ~= (b.focus_ts or '') then
+    return false
   end
-  if chat_jump_at >= 1 and same_chat(chat_jumps[chat_jump_at], place) then
-    chat_jumps[chat_jump_at] = place
-    return
+  if (a.line_offset or 0) ~= (b.line_offset or 0) then
+    return false
   end
+  if (a.line_text or '') ~= (b.line_text or '') then
+    return false
+  end
+  return true
+end
+
+local function push_place(place)
   for i = #chat_jumps, chat_jump_at + 1, -1 do
     chat_jumps[i] = nil
   end
@@ -1099,6 +1145,97 @@ remember_chat = function()
     table.remove(chat_jumps, 1)
     chat_jump_at = chat_jump_at - 1
   end
+end
+
+remember_chat = function()
+  if chat_jump_restore then
+    return
+  end
+  local place = chat_place()
+  if not place then
+    return
+  end
+  if chat_jump_at >= 1 and same_spot(chat_jumps[chat_jump_at], place) then
+    chat_jumps[chat_jump_at] = place
+    return
+  end
+  push_place(place)
+end
+
+-- Neovim decides which motions are jumps. gg changes this mark. j does not.
+local function jumplist_mark(win)
+  local ok, result = pcall(vim.fn.getjumplist, win)
+  if not ok or type(result) ~= 'table' or type(result[1]) ~= 'table' then
+    return ''
+  end
+  local list = result[1]
+  local parts = { tostring(result[2]), tostring(#list) }
+  for _, item in ipairs(list) do
+    parts[#parts + 1] = tostring(item.bufnr) .. ':' .. tostring(item.lnum) .. ':' .. tostring(item.col)
+  end
+  return table.concat(parts, ',')
+end
+
+local function capture_jump_mark()
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  chat_jump_mark = jumplist_mark(win)
+end
+
+note_motion = function()
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  local mark = jumplist_mark(win)
+  if chat_jump_quiet or state.rendering or state.restoring or chat_jump_restore then
+    chat_jump_mark = mark
+    return
+  end
+  local jumped = chat_jump_mark ~= nil and mark ~= chat_jump_mark
+  chat_jump_mark = mark
+  local place = chat_place()
+  if not place then
+    return
+  end
+  if chat_jump_at < 1 then
+    push_place(place)
+    return
+  end
+  local current = chat_jumps[chat_jump_at]
+  if not same_chat(current, place) then
+    return
+  end
+  if jumped and not same_spot(current, place) then
+    push_place(place)
+    return
+  end
+  chat_jumps[chat_jump_at] = place
+end
+
+-- CursorMoved does not run inside a headless script, so a short timer samples
+-- the same jumplist Neovim already updated. Interactive CursorMoved uses this
+-- function too. A second sample of the same spot does not add a place.
+local motion_timer
+watch_cursor_jumps = function()
+  if motion_timer then
+    return
+  end
+  motion_timer = vim.uv.new_timer()
+  motion_timer:start(40, 40, function()
+    vim.schedule(note_motion)
+  end)
+end
+
+local function stop_cursor_jumps()
+  if not motion_timer then
+    return
+  end
+  motion_timer:stop()
+  motion_timer:close()
+  motion_timer = nil
 end
 
 -- n can land on the chat you just left. Step back so Ctrl-I can open it
@@ -1119,6 +1256,39 @@ local function step_back_chat()
   remember_chat()
 end
 
+-- A restored place names a line. An ordinary open does not, and stays at the bottom.
+local function saved_place(opts)
+  if type(opts) ~= 'table' then
+    return false
+  end
+  if opts.focus_ts ~= nil and opts.focus_ts ~= '' then
+    return true
+  end
+  if opts.line_offset ~= nil then
+    return true
+  end
+  return false
+end
+
+local function hold_focus(opts)
+  if not saved_place(opts) then
+    return
+  end
+  state.follow_bottom = false
+  if opts.focus_ts ~= nil and opts.focus_ts ~= '' then
+    state.focus_ts = tostring(opts.focus_ts)
+  end
+end
+
+local function with_place(opts, paint)
+  opts = type(opts) == 'table' and opts or {}
+  paint.focus_ts = paint.focus_ts or opts.focus_ts
+  paint.line_offset = opts.line_offset
+  paint.line_text = opts.line_text
+  paint.col = opts.col
+  return paint
+end
+
 local function activate_channel(channel, opts)
   state.current_channel = channel
   state.view_mode = 'channel'
@@ -1129,10 +1299,7 @@ local function activate_channel(channel, opts)
   state.selected_message = nil
   state.focus_ts = nil
   state.follow_bottom = true
-  if type(opts) == 'table' and opts.focus_ts ~= nil and opts.focus_ts ~= '' then
-    state.focus_ts = tostring(opts.focus_ts)
-    state.follow_bottom = false
-  end
+  hold_focus(opts)
   M.refresh_messages(opts)
   M.update_location_bar()
 end
@@ -1156,10 +1323,10 @@ local function activate_thread(channel, parent, origin, opts)
     refresh.inclusive = opts.inclusive
     refresh.limit = opts.limit
     refresh.focus_ts = opts.focus_ts
-    if opts.focus_ts ~= nil and opts.focus_ts ~= '' then
-      state.focus_ts = tostring(opts.focus_ts)
-      state.follow_bottom = false
-    end
+    refresh.line_offset = opts.line_offset
+    refresh.line_text = opts.line_text
+    refresh.col = opts.col
+    hold_focus(opts)
   end
   M.refresh_thread(refresh)
 end
@@ -1233,9 +1400,10 @@ function M.open_search_hit(match)
     return
   end
   M.stop_thread_scan()
-  -- Keep the chat on screen as the place Ctrl-O returns to, including the
-  -- message under the cursor. The visit below is what Ctrl-I opens again.
+  -- The place being left is whatever line the cursor is on. The visit below
+  -- is the message that was opened. Both sit on the same list as any jump.
   M.sync_selected_message()
+  note_motion()
   remember_chat()
   local ts = match.ts and tostring(match.ts) or nil
   local parent_ts = search_reply_parent(match)
@@ -1262,10 +1430,12 @@ end
 
 local function show_chat(place)
   M.stop_thread_scan()
-  local opts = nil
-  if place.focus_ts and place.focus_ts ~= '' then
-    opts = { focus_ts = place.focus_ts }
-  end
+  local opts = {
+    focus_ts = place.focus_ts,
+    line_offset = place.line_offset,
+    line_text = place.line_text,
+    col = place.col,
+  }
   if place.kind == 'channel' and place.channel then
     local channel = place.channel
     for i, item in ipairs(state.channels or {}) do
@@ -1324,6 +1494,8 @@ function M.open_channel()
     return
   end
 
+  -- Commit a jump in this chat before the buffer is replaced.
+  note_motion()
   activate_channel(state.channels[state.channel_cursor])
   remember_chat()
 end
@@ -1758,11 +1930,11 @@ local function show_history(channel_id, messages, opts)
   if state.view_mode == 'threads' then
     return
   end
-  M.render_messages({
+  M.render_messages(with_place(opts, {
     ignore_edits = opts.force,
     scroll_bottom = opts.scroll_bottom,
     focus_ts = opts.focus_ts,
-  })
+  }))
 end
 
 local function show_thread(key, thread_ts, messages, opts)
@@ -1783,11 +1955,11 @@ local function show_thread(key, thread_ts, messages, opts)
     state.mark_thread_on_load = false
     require('nvim-slack.ui.threads').mark_read(state.current_channel.id, thread_ts, newest_ts(messages) or thread_ts)
   end
-  M.render_thread({
+  M.render_thread(with_place(opts, {
     ignore_edits = opts.force,
     scroll_bottom = opts.scroll_bottom,
     focus_ts = opts.focus_ts,
-  })
+  }))
 end
 
 function M.refresh_messages(opts)
@@ -1803,17 +1975,25 @@ function M.refresh_messages(opts)
     return
   end
   local focus = focus_of(opts)
-  -- Back from a link: the message is already loaded, so only scroll to it.
+  local placed = saved_place(opts)
+  -- Back from a link, or Ctrl-O to a line already loaded: scroll to that line.
   if focus and not opts.force and state.loaded_channel_id == channel_id and list_has_ts(state.messages, focus) then
-    M.render_messages({ ignore_edits = true, focus_ts = focus })
+    M.render_messages(with_place(opts, { ignore_edits = true, focus_ts = focus }))
     return
   end
-  if not opts.force and not focus and already_shown and known ~= nil then
+  if not opts.force and placed and already_shown and known ~= nil then
+    M.render_messages(with_place(opts, { ignore_edits = true }))
+    return
+  end
+  if not opts.force and not placed and already_shown and known ~= nil then
+    -- The open cleared the selection, but the lines did not change. Put the
+    -- message back so a second open of this chat is the same place.
+    M.sync_selected_message()
     return
   end
 
   -- Buffer was recreated, but this channel's messages are already loaded.
-  if not opts.force and not focus and known ~= nil and state.loaded_channel_id == channel_id then
+  if not opts.force and not placed and known ~= nil and state.loaded_channel_id == channel_id then
     M.render_messages()
     return
   end
@@ -1893,16 +2073,23 @@ function M.refresh_thread(opts)
     return
   end
   local focus = focus_of(opts)
+  local placed = saved_place(opts)
   if focus and not opts.force and state.loaded_thread_key == key and list_has_ts(state.thread_messages, focus) then
     state.view_mode = 'thread'
-    M.render_thread({ ignore_edits = true, focus_ts = focus })
+    M.render_thread(with_place(opts, { ignore_edits = true, focus_ts = focus }))
     return
   end
-  if not opts.force and not focus and already_shown and known ~= nil then
+  if not opts.force and placed and already_shown and known ~= nil then
+    state.view_mode = 'thread'
+    M.render_thread(with_place(opts, { ignore_edits = true }))
+    return
+  end
+  if not opts.force and not placed and already_shown and known ~= nil then
+    M.sync_selected_message()
     return
   end
 
-  if not opts.force and not focus and known ~= nil and state.loaded_thread_key == key then
+  if not opts.force and not placed and known ~= nil and state.loaded_thread_key == key then
     state.view_mode = 'thread'
     M.render_thread()
     return
@@ -2210,6 +2397,83 @@ function M.preview_message_file()
   return true
 end
 
+-- Put the cursor back on the line a jump stored. The message timestamp finds
+-- the block after a redraw; the offset finds the line inside that block.
+local function restore_saved_line(opts)
+  local win = state.messages_win
+  local buf = state.messages_buf
+  if not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local count = vim.api.nvim_buf_line_count(buf)
+  if count < 1 then
+    return
+  end
+  local start_line = 1
+  local end_line = count
+  if opts.focus_ts and opts.focus_ts ~= '' then
+    local want = tostring(opts.focus_ts)
+    local header = nil
+    for _, rec in ipairs(state.message_records or {}) do
+      if rec.header_line and tostring(rec.ts) == want then
+        header = rec.header_line
+        break
+      end
+    end
+    if header then
+      start_line = header
+      local next_header = nil
+      for _, rec in ipairs(state.message_records or {}) do
+        if rec.header_line and rec.header_line > header and (not next_header or rec.header_line < next_header) then
+          next_header = rec.header_line
+        end
+      end
+      if next_header then
+        end_line = next_header - 1
+      end
+    end
+  end
+  local line = start_line + (opts.line_offset or 0)
+  if line < 1 then
+    line = 1
+  end
+  if line > count then
+    line = count
+  end
+  local wanted = opts.line_text
+  if type(wanted) == 'string' and wanted ~= '' then
+    local got = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+    if got ~= wanted then
+      local found = nil
+      for i = start_line, math.min(end_line, count) do
+        local row = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1] or ''
+        if row == wanted then
+          found = i
+          break
+        end
+      end
+      if not found then
+        for i = 1, count do
+          local row = vim.api.nvim_buf_get_lines(buf, i - 1, i, false)[1] or ''
+          if row == wanted then
+            found = i
+            break
+          end
+        end
+      end
+      if found then
+        line = found
+      end
+    end
+  end
+  local text = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
+  local col = opts.col or 0
+  if col < 0 or col > #text then
+    col = math.max(0, math.min(#text, col))
+  end
+  pcall(vim.api.nvim_win_set_cursor, win, { line, col })
+end
+
 -- Render messages
 function M.render_messages(opts)
   opts = opts or {}
@@ -2263,11 +2527,17 @@ function M.render_messages(opts)
   state.rendering = false
   M.highlight_selected_message()
 
+  chat_jump_quiet = true
   if opts.view then
     restore_message_view(opts.view)
-  elseif opts.focus_ts then
+  elseif saved_place(opts) then
     state.follow_bottom = false
-    M.scroll_to_ts(opts.focus_ts)
+    if opts.focus_ts and opts.focus_ts ~= '' then
+      M.scroll_to_ts(opts.focus_ts)
+    end
+    if opts.line_offset ~= nil or (type(opts.line_text) == 'string' and opts.line_text ~= '') then
+      restore_saved_line(opts)
+    end
   elseif opts.preserve_view then
     restore_message_view(saved)
   elseif opts.scroll_bottom or state.follow_bottom ~= false then
@@ -2281,6 +2551,8 @@ function M.render_messages(opts)
     restore_message_view(saved)
   end
   M.sync_selected_message()
+  chat_jump_quiet = false
+  capture_jump_mark()
   M.resolve_missing_mentions()
 end
 
@@ -2493,6 +2765,7 @@ function M.close()
   -- Stop polling first
   M.stop_polling()
   M.stop_thread_scan()
+  stop_cursor_jumps()
 
   require('nvim-slack.ui.reactions').close({ shutdown = true })
 
@@ -2513,6 +2786,7 @@ function M.close()
   chat_jumps = {}
   chat_jump_at = 0
   chat_jump_restore = false
+  chat_jump_mark = nil
 end
 
 -- Get current state (for debugging)
@@ -2541,6 +2815,7 @@ function M.open_thread()
     vim.notify('No message selected. Use j/k to select a message.', vim.log.levels.WARN)
     return
   end
+  note_motion()
 
   -- Can open thread for any message, not just those with replies
   state.thread_parent = state.selected_message
@@ -3200,6 +3475,7 @@ function M.switch_workspace(workspace)
     chat_jumps = {}
     chat_jump_at = 0
     chat_jump_restore = false
+    chat_jump_mark = nil
     threads_return_view = nil
 
     state.channels = {}
@@ -3262,6 +3538,7 @@ function M.open_thread_entry(entry)
   if type(entry) ~= 'table' then
     return
   end
+  note_motion()
   -- Leave the index scan running. Opening one thread does not need the others
   -- to be fetched again the next time the dialog opens.
   M.close_thread_dialog()
@@ -3363,11 +3640,17 @@ function M.render_thread(opts)
   M.highlight_selected_message()
   M.update_location_bar()
 
+  chat_jump_quiet = true
   if opts.preserve_view then
     restore_message_view(saved)
-  elseif opts.focus_ts then
+  elseif saved_place(opts) then
     state.follow_bottom = false
-    M.scroll_to_ts(opts.focus_ts)
+    if opts.focus_ts and opts.focus_ts ~= '' then
+      M.scroll_to_ts(opts.focus_ts)
+    end
+    if opts.line_offset ~= nil or (type(opts.line_text) == 'string' and opts.line_text ~= '') then
+      restore_saved_line(opts)
+    end
   elseif opts.scroll_bottom or state.follow_bottom ~= false then
     if opts.scroll_bottom then
       state.follow_bottom = true
@@ -3377,6 +3660,8 @@ function M.render_thread(opts)
     restore_message_view(saved)
   end
   M.sync_selected_message()
+  chat_jump_quiet = false
+  capture_jump_mark()
   M.resolve_missing_mentions()
 end
 

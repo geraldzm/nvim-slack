@@ -330,6 +330,17 @@ elif "conversations.replies" in text_argv and slack_form("channel") == "C_RECENT
             "subscribed": True,
             "unread_count": 1,
         }]})
+elif "conversations.history" in text_argv and slack_form("channel") == "C_PLACES":
+    body = json.dumps({"ok": True, "has_more": False, "messages": [
+        {"type": "message", "user": "U_ZED", "text": "place delta", "ts": "4.000"},
+        {"type": "message", "user": "U_ZED", "text": "place gamma", "ts": "3.000"},
+        {"type": "message", "user": "U_ZED", "text": "place beta", "ts": "2.000"},
+        {"type": "message", "user": "U_ZED", "text": "place alpha", "ts": "1.000"},
+    ]})
+elif "conversations.history" in text_argv and slack_form("channel") == "C_OTHER":
+    body = json.dumps({"ok": True, "has_more": False, "messages": [
+        {"type": "message", "user": "U_ZED", "text": "other room", "ts": "9.000"},
+    ]})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2529,6 +2540,131 @@ ui.jump_chat(1)
 if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
   fail('ctrl-i after n did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
+
+;(function()
+  local function row_text(row)
+    return vim.api.nvim_buf_get_lines(state.messages_buf, row - 1, row, false)[1] or ''
+  end
+  local function cursor_line()
+    local row = vim.api.nvim_win_get_cursor(state.messages_win)[1]
+    return row_text(row)
+  end
+  local function put_cursor(row)
+    vim.api.nvim_set_current_win(state.messages_win)
+    vim.api.nvim_win_set_cursor(state.messages_win, { row, 0 })
+  end
+  -- CursorMoved does not run until the editor is idle. Give the place list
+  -- one beat to see the line before the next motion or chat.
+  local function settle()
+    vim.wait(200, function()
+      return false
+    end, 20)
+  end
+  local function expect_place(pred, what)
+    if not vim.wait(4000, pred, 20) then
+      fail(what() .. ': ' .. chat_id() .. ' ' .. cursor_line())
+    end
+  end
+
+  state.channels = {
+    { id = 'C_PLACES', name = 'places' },
+    { id = 'C_OTHER', name = 'other' },
+  }
+  open_named(1)
+  if chat_id() ~= 'C_PLACES' or #(state.messages or {}) < 2 then
+    fail('the place chat did not load more than one message: ' .. tostring(#(state.messages or {})))
+  end
+  local count = vim.api.nvim_buf_line_count(state.messages_buf)
+  local later_row = nil
+  for row = count, 2, -1 do
+    if row_text(row) ~= '' then
+      later_row = row
+      break
+    end
+  end
+  if not later_row then
+    fail('the place chat has no later line')
+  end
+  put_cursor(later_row)
+  settle()
+  local later_text = cursor_line()
+  if later_text == '' or later_text == row_text(1) then
+    fail('the later line is not distinct from the top: ' .. later_text)
+  end
+  press('gg')
+  settle()
+  local top_text = cursor_line()
+  if chat_id() ~= 'C_PLACES' or top_text == later_text or top_text ~= row_text(1) then
+    fail('gg did not go to the top of the chat: ' .. top_text)
+  end
+  open_named(2)
+  if chat_id() ~= 'C_OTHER' then
+    fail('opening another chat did not leave the place chat: ' .. chat_id())
+  end
+  press('<C-o>')
+  expect_place(function()
+    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == top_text
+  end, function()
+    return 'ctrl-o did not return to the top of the first chat'
+  end)
+  press('<C-o>')
+  expect_place(function()
+    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == later_text
+  end, function()
+    return 'ctrl-o did not return to the line from before gg'
+  end)
+  press('<C-i>')
+  expect_place(function()
+    return chat_id() == 'C_PLACES' and cursor_line() == top_text
+  end, function()
+    return 'ctrl-i did not walk forward to the top of the first chat'
+  end)
+  press('<C-i>')
+  expect_place(function()
+    return chat_id() == 'C_OTHER' and state.view_mode == 'channel'
+  end, function()
+    return 'ctrl-i did not walk forward to the second chat'
+  end)
+
+  open_named(1)
+  count = vim.api.nvim_buf_line_count(state.messages_buf)
+  local before_row = nil
+  for row = 1, count - 1 do
+    local here = row_text(row)
+    local below = row_text(row + 1)
+    if here ~= '' and below ~= '' and here ~= below then
+      before_row = row
+      break
+    end
+  end
+  if not before_row then
+    fail('j has no next line in the place chat')
+  end
+  put_cursor(before_row)
+  settle()
+  local before_text = cursor_line()
+  press('j')
+  settle()
+  local landed = cursor_line()
+  if chat_id() ~= 'C_PLACES' or landed == before_text or landed == '' then
+    fail('j did not move one line: ' .. before_text .. ' -> ' .. landed)
+  end
+  open_named(2)
+  press('<C-o>')
+  expect_place(function()
+    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == landed
+  end, function()
+    return 'ctrl-o after j did not land on the line j moved to'
+  end)
+  press('<C-o>')
+  vim.wait(2000, function()
+    return not (chat_id() == 'C_PLACES' and cursor_line() == landed)
+  end, 20)
+  if chat_id() == 'C_PLACES' and cursor_line() == before_text then
+    fail('j left an extra older place: ' .. cursor_line())
+  end
+end)()
+
 line('chat_jumps=true')
 
 local threads = require('nvim-slack.ui.threads')
