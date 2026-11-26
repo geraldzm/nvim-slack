@@ -223,7 +223,11 @@ function M.open()
     end
   end
 
-  local rows = {}
+  local threads = require('nvim-slack.ui.threads')
+  -- The index is filled when the channel list loads. Open on those rows
+  -- instead of an empty dialog that fills one thread at a time.
+  local ready = ui.threads_ready()
+  local rows = ready and threads.reveal() or {}
   local prompt = ''
 
   local function make_finder()
@@ -289,18 +293,19 @@ function M.open()
     end,
   })
 
-  -- find() installs the prompt before any row arrives. A fast history reply
-  -- must not refresh a picker that is not on screen yet.
+  -- find() installs the prompt before a scan callback can refresh it.
   picker:find()
-  ui.scan_threads({
-    dialog = true,
-    on_rows = function(next_rows)
-      rows = next_rows or {}
-      pcall(function()
-        picker:refresh(make_finder(), { reset_prompt = false })
-      end)
-    end,
-  })
+  if not ready then
+    ui.scan_threads({
+      dialog = true,
+      on_rows = function(next_rows)
+        rows = next_rows or {}
+        pcall(function()
+          picker:refresh(make_finder(), { reset_prompt = false })
+        end)
+      end,
+    })
+  end
 end
 
 function M.dismiss()

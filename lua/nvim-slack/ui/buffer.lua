@@ -466,6 +466,8 @@ function M.refresh_channels()
       state.follow_bottom = true
       M.open_channel()
     end
+    -- The threads dialog reads this index. Build it now so T opens full.
+    M.prefetch_threads()
   end)
 end
 
@@ -1113,7 +1115,6 @@ local function activate_thread(channel, parent, origin, opts)
   state.follow_bottom = true
   state.mark_thread_on_load = true
   state.view_mode = 'thread'
-  M.stop_thread_scan()
   local refresh = { force = true }
   if type(opts) == 'table' then
     refresh.oldest = opts.oldest
@@ -2272,6 +2273,12 @@ end
 
 local thread_scanned_at = {}
 local thread_scan_id = 0
+local thread_scan_jobs = {}
+local thread_scan_listener = nil
+local thread_scan_settled = false
+local thread_scan_signature = nil
+-- A few histories at a time. One at a time is what made the dialog sit empty.
+local THREAD_FETCHES = 4
 
 local function clip_snippet(text, limit)
   local snippet = vim.trim(display_text(text or ''):gsub('%s+', ' '))
@@ -2402,102 +2409,237 @@ function M.render_threads(opts)
   M.sync_selected_message()
 end
 
--- Drop an in-flight scan. A later callback sees the new id and does not paint
--- over a channel or a thread the user already opened.
+local function channel_signature(channels)
+  local ids = {}
+  for _, channel in ipairs(channels or {}) do
+    if channel.id and channel.id ~= '' then
+      ids[#ids + 1] = tostring(channel.id)
+    end
+  end
+  table.sort(ids)
+  return table.concat(ids, '\0')
+end
+
+-- The newest message on the channel, as a Slack timestamp string.
+-- `updated` is when the topic or description changed, in milliseconds, so it
+-- is not a bound on threads. `latest` is that message when Slack sends it.
+local function channel_latest_ts(channel)
+  local latest = channel and channel.latest
+  if type(latest) == 'table' then
+    latest = latest.ts
+  end
+  if type(latest) == 'number' then
+    if latest > 1e12 then
+      latest = latest / 1000
+    end
+    if latest <= 0 then
+      return nil
+    end
+    return string.format('%.6f', latest)
+  end
+  if type(latest) ~= 'string' or latest == '' or not tonumber(latest) or tonumber(latest) <= 0 then
+    return nil
+  end
+  return latest
+end
+
+local function remember_scan_job(job)
+  if type(job) == 'number' and job > 0 then
+    thread_scan_jobs[job] = true
+  end
+end
+
+local function forget_scan_job(job)
+  if type(job) == 'number' then
+    thread_scan_jobs[job] = nil
+  end
+end
+
+local function stop_scan_jobs()
+  local jobs = thread_scan_jobs
+  thread_scan_jobs = {}
+  for job in pairs(jobs) do
+    if type(job) == 'number' and job > 0 then
+      pcall(vim.fn.jobstop, job)
+    end
+  end
+end
+
+-- The index is the current channel list, every channel was read or skipped
+-- within the last minute, and the newest 20 have been probed.
+function M.threads_ready()
+  if state.thread_scanning or not thread_scan_settled then
+    return false
+  end
+  if channel_signature(state.channels) ~= thread_scan_signature then
+    return false
+  end
+  if require('nvim-slack.ui.threads').next_probe() ~= nil then
+    return false
+  end
+  local now = vim.loop.now()
+  for _, channel in ipairs(state.channels or {}) do
+    if channel.id and channel.id ~= '' then
+      local seen = thread_scanned_at[channel.id]
+      if not seen or (now - seen) >= 60000 then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+-- Drop an in-flight index scan. A later callback sees the new id and does nothing.
+-- A scan that already finished stays usable, so opening a thread does not throw
+-- the list away. This does not stop the search fallback's curl.
 function M.stop_thread_scan()
+  local running = state.thread_scanning
   thread_scan_id = thread_scan_id + 1
   state.thread_scanning = false
   state.thread_dialog = nil
-  require('nvim-slack.utils').curl_async_stop()
+  thread_scan_listener = nil
+  if running then
+    thread_scan_settled = false
+  end
+  stop_scan_jobs()
 end
 
+-- The dialog closed. Keep filling the index so the next T is already full.
 function M.close_thread_dialog()
-  M.stop_thread_scan()
+  state.thread_dialog = nil
+  thread_scan_listener = nil
+end
+
+function M.prefetch_threads()
+  if M.threads_ready() then
+    return
+  end
+  if state.thread_scanning and thread_scan_signature == channel_signature(state.channels) then
+    return
+  end
+  M.scan_threads({})
 end
 
 function M.scan_threads(opts)
   opts = opts or {}
+  local signature = channel_signature(state.channels)
+  if state.thread_scanning and not opts.force and signature == thread_scan_signature then
+    if opts.on_rows then
+      thread_scan_listener = opts.on_rows
+      state.thread_dialog = thread_scan_id
+    end
+    return
+  end
+  if not opts.force and not opts.on_rows and M.threads_ready() then
+    return
+  end
+
   M.stop_thread_scan()
   local id = thread_scan_id
   local threads = require('nvim-slack.ui.threads')
   if opts.force then
     threads.invalidate()
+    thread_scanned_at = {}
   end
-  local dialog = opts.dialog == true
-  if dialog then
+  thread_scan_settled = false
+  thread_scan_signature = signature
+  if opts.on_rows then
+    thread_scan_listener = opts.on_rows
     state.thread_dialog = id
   end
-  local channels = {}
+
+  local hot = {}
+  local plain = {}
   for _, channel in ipairs(state.channels or {}) do
     if channel.id and channel.id ~= '' then
-      channels[#channels + 1] = channel
+      if channel_latest_ts(channel) then
+        hot[#hot + 1] = channel
+      else
+        plain[#plain + 1] = channel
+      end
     end
   end
-  state.thread_scanning = true
-  local channel_index = 0
-  -- A refresh keeps the rows already on screen until the new 20 are ready.
-  -- The first open still reveals one thread at a time, newest first.
-  local hold = opts.force == true
+  table.sort(hot, function(a, b)
+    local as = channel_latest_ts(a)
+    local bs = channel_latest_ts(b)
+    if as ~= bs then
+      return threads.ts_after(as, bs)
+    end
+    return tostring(a.id) < tostring(b.id)
+  end)
+  -- Channels with no latest message stay in sidebar order and are always
+  -- read. Their requests start in that order, so an older channel is requested
+  -- before a newer one. Channels that publish latest are read newest first,
+  -- and the tail is skipped once it cannot enter the 20.
+  local queue = {}
+  for _, channel in ipairs(hot) do
+    queue[#queue + 1] = channel
+  end
+  for _, channel in ipairs(plain) do
+    queue[#queue + 1] = channel
+  end
 
-  local function still_here()
-    if id ~= thread_scan_id then
+  state.thread_scanning = true
+  local scan = {
+    inflight = 0,
+    failed = false,
+    done = false,
+    probe_left = 0,
+    started = {},
+  }
+
+  local function still()
+    return id == thread_scan_id
+  end
+
+  local function finish()
+    if not still() or scan.done then
+      return
+    end
+    scan.done = true
+    state.thread_scanning = false
+    if not scan.failed then
+      thread_scan_settled = true
+    end
+    local listener = thread_scan_listener
+    if listener then
+      listener(threads.reveal())
+    end
+  end
+
+  local function mark_seen(channel)
+    thread_scanned_at[channel.id] = vim.loop.now()
+  end
+
+  local function skip_cached(channel)
+    if opts.force then
       return false
     end
-    if dialog then
-      return state.thread_dialog == id
-    end
-    return state.view_mode == 'threads'
+    local seen = thread_scanned_at[channel.id]
+    return seen and (vim.loop.now() - seen) < 60000
   end
 
-  local function paint(final)
-    if not still_here() then
-      return
+  local function behind_the_list(channel)
+    if opts.force or not channel_latest_ts(channel) then
+      return false
     end
-    if hold and not final then
-      return
+    local floor = threads.coverage_floor()
+    local latest = channel_latest_ts(channel)
+    if not floor or not latest or latest == floor then
+      return false
     end
-    if dialog then
-      local revealed = threads.reveal()
-      if #revealed == 0 and not final then
-        return
-      end
-      if opts.on_rows then
-        opts.on_rows(revealed)
-      end
-      return
-    end
-    local signature = thread_list_signature()
-    if signature == state.thread_list_signature then
-      return
-    end
-    -- The empty line stays up while histories are still coming in. A thread
-    -- row is drawn only from reveal(), which starts at the newest.
-    if signature == '' and not final then
-      return
-    end
-    M.render_threads()
+    return not threads.ts_after(latest, floor)
   end
 
-  local function pump_probe()
-    if not still_here() then
-      if id == thread_scan_id then
-        state.thread_scanning = false
-      end
-      return
-    end
-    local entry = threads.next_probe()
-    if not entry then
-      state.thread_scanning = false
-      paint(true)
-      return
-    end
-    -- Newest reply first. An older thread in this 20 waits, and one that
-    -- cannot place is never looked up.
-    require('nvim-slack.api.conversations').replies(entry.channel_id, entry.thread_ts, function(replies)
-      if not still_here() then
-        if id == thread_scan_id then
-          state.thread_scanning = false
-        end
+  local fill_history
+  local fill_probes
+
+  local function launch_probe(entry)
+    local job
+    scan.probe_left = scan.probe_left + 1
+    job = require('nvim-slack.api.conversations').replies(entry.channel_id, entry.thread_ts, function(replies)
+      forget_scan_job(job)
+      if not still() then
         return
       end
       local parent = replies and replies[1]
@@ -2512,53 +2654,92 @@ function M.scan_threads(opts)
         }
       end
       threads.observe_parent(entry.channel_id, parent)
-      paint(false)
-      vim.schedule(pump_probe)
-    end, { limit = 1, async = true })
+      scan.probe_left = scan.probe_left - 1
+      fill_probes()
+    end, { limit = 1, detached = true })
+    remember_scan_job(job)
   end
 
-  local function pump_history()
-    if not still_here() then
-      if id == thread_scan_id then
-        state.thread_scanning = false
+  -- Newest of the current 20 first, one lookup at a time, so the newest
+  -- request is the one that starts first. A thread that drops out of the 20
+  -- after its lookup lets the next one start. Nothing older is looked up.
+  fill_probes = function()
+    if not still() then
+      return
+    end
+    local pending = threads.unprobed()
+    local index = 1
+    while scan.probe_left < 1 and pending[index] do
+      local entry = pending[index]
+      local key = tostring(entry.channel_id) .. '\0' .. tostring(entry.thread_ts)
+      if not scan.started[key] then
+        scan.started[key] = true
+        launch_probe(entry)
       end
-      return
+      index = index + 1
     end
-    channel_index = channel_index + 1
-    local channel = channels[channel_index]
-    if not channel then
-      vim.schedule(pump_probe)
-      return
+    if scan.probe_left == 0 then
+      finish()
     end
+  end
 
-    local seen = thread_scanned_at[channel.id]
-    local fresh = seen and (vim.loop.now() - seen) < 60000
-    if not opts.force and channel.id == state.loaded_channel_id and state.messages then
-      threads.observe_history(channel.id, state.messages)
-      thread_scanned_at[channel.id] = vim.loop.now()
-      vim.schedule(pump_history)
-      return
-    end
-    if fresh and not opts.force then
-      vim.schedule(pump_history)
-      return
-    end
-    require('nvim-slack.api.conversations').history(channel.id, function(messages)
-      if not still_here() then
-        if id == thread_scan_id then
-          state.thread_scanning = false
-        end
+  local function launch_history(channel)
+    local job
+    scan.inflight = scan.inflight + 1
+    job = require('nvim-slack.api.conversations').history(channel.id, function(messages)
+      forget_scan_job(job)
+      if not still() then
         return
       end
       if messages then
         threads.observe_history(channel.id, messages)
-        thread_scanned_at[channel.id] = vim.loop.now()
+        mark_seen(channel)
+      else
+        scan.failed = true
       end
-      vim.schedule(pump_history)
-    end, { limit = 100, async = true })
+      scan.inflight = scan.inflight - 1
+      fill_history()
+    end, { limit = 100, detached = true })
+    remember_scan_job(job)
   end
 
-  pump_history()
+  fill_history = function()
+    if not still() then
+      return
+    end
+    -- A channel with no latest message is read one at a time, in sidebar
+    -- order, so an older chat is requested before a newer one. Chats that
+    -- publish latest are read together, newest first, and the tail is skipped
+    -- once it cannot enter the 20.
+    while queue[1] and scan.inflight < THREAD_FETCHES do
+      local parallel = channel_latest_ts(queue[1]) ~= nil
+      if not parallel and scan.inflight > 0 then
+        break
+      end
+      local channel = table.remove(queue, 1)
+      if not opts.force and channel.id == state.loaded_channel_id and state.messages then
+        threads.observe_history(channel.id, state.messages)
+        mark_seen(channel)
+      elseif skip_cached(channel) then
+        -- The page from the last minute is already in the index.
+      elseif behind_the_list(channel) then
+        mark_seen(channel)
+        while queue[1] and behind_the_list(queue[1]) do
+          mark_seen(table.remove(queue, 1))
+        end
+      else
+        launch_history(channel)
+        if not parallel then
+          break
+        end
+      end
+    end
+    if scan.inflight == 0 and not queue[1] then
+      fill_probes()
+    end
+  end
+
+  fill_history()
 end
 
 local threads_return_view
@@ -2651,7 +2832,9 @@ function M.open_thread_entry(entry)
   if type(entry) ~= 'table' then
     return
   end
-  M.stop_thread_scan()
+  -- Leave the index scan running. Opening one thread does not need the others
+  -- to be fetched again the next time the dialog opens.
+  M.close_thread_dialog()
   local channel
   for _, item in ipairs(state.channels or {}) do
     if item.id == entry.channel_id then
@@ -2792,9 +2975,9 @@ function M.leave_threads()
   step_back_chat()
 end
 
--- Leave a thread and return to its channel.
+-- Leave a thread and return to its channel. The thread index keeps filling
+-- in the background; this does not cancel it.
 function M.go_back()
-  M.stop_thread_scan()
   if state.view_mode == 'thread' then
     state.thread_messages = {}
     state.thread_parent = nil

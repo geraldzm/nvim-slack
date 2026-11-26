@@ -1,7 +1,8 @@
 local M = {}
 
--- The history fallback and the thread scan share one async curl. This generation
--- is bumped when a search opens or a hit is chosen, so a closed picker does not
+-- The history fallback owns the single async curl. The thread index uses its
+-- own detached curls, so the two do not cancel each other. This generation is
+-- bumped when a search opens or a hit is chosen, so a closed picker does not
 -- start another request or paint over the next one.
 local scan_generation = 0
 local scan_owns_job = false

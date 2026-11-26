@@ -2770,6 +2770,34 @@ return M
       fail('closing the dialog without a choice changed the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
     end
 
+    local warm_seen = call_set()
+    press_t(state.messages_win)
+    if not vim.wait(2000, function()
+      local current = pickers_mod.last
+      local results = current and current.opts and current.opts.finder and current.opts.finder.results
+      return current
+        and current.opts.prompt_title == 'Threads'
+        and state.view_mode == 'channel'
+        and results
+        and #results == limit
+    end, 20) then
+      fail('a second T did not open with the threads already listed')
+    end
+    local warm = pickers_mod.last
+    local warm_ids = thread_ids(warm.opts.finder.results)
+    if #warm_ids ~= limit or warm_ids[1] ~= total or warm_ids[limit] ~= oldest_kept then
+      fail('a second T did not list the newest threads immediately')
+    end
+    if table.concat(chat_lines(), '\n') ~= stayed then
+      fail('a second T replaced the chat')
+    end
+    for _, body in ipairs(new_calls(warm_seen)) do
+      if body:find('conversations.history', 1, true) or body:find('conversations.replies', 1, true) then
+        fail('a second T fetched threads that were already loaded')
+      end
+    end
+    require('nvim-slack.ui.thread_picker').dismiss()
+
     vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
     threads_mod.reset()
     state.channels = {

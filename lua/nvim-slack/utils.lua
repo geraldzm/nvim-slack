@@ -87,8 +87,8 @@ function M.curl(opts)
 end
 
 -- One async API curl. File downloads do not use this: they stream to disk.
--- The thread scan is the caller, and it keeps a single request in flight so
--- the main loop can still move between windows.
+-- Message search owns this job. The thread index uses curl_detached instead,
+-- so a search and a thread prefetch do not cancel each other.
 local async_job = nil
 
 function M.curl_async_stop()

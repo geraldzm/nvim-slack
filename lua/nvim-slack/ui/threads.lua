@@ -239,15 +239,35 @@ end
 
 -- Newest thread that can still place in the 20 and still needs a lookup.
 function M.next_probe()
+  local pending = M.unprobed()
+  return pending[1]
+end
+
+-- The newest 20 that still need a lookup, newest first. A thread that cannot
+-- place is absent, so a probe never starts on it.
+function M.unprobed()
   local rows = ranked()
+  local out = {}
   local stop = math.min(M.recent_limit, #rows)
   for i = 1, stop do
     local entry = rows[i]
     if entry.probed_reply ~= entry.latest_reply and entry.thread_ts and entry.thread_ts ~= '' then
-      return entry
+      out[#out + 1] = entry
     end
   end
-  return nil
+  return out
+end
+
+-- latest_reply of the thread in seat 20. A channel whose newest message is
+-- older than this cannot put a thread into the list. Nil when 20 are not
+-- known yet.
+function M.coverage_floor()
+  local rows = ranked()
+  local entry = rows[M.recent_limit]
+  if not entry or not entry.latest_reply or entry.latest_reply == '' then
+    return nil
+  end
+  return entry.latest_reply
 end
 
 function M.reset()

@@ -36,11 +36,19 @@ function M.list(callback)
   end)
 end
 
--- Get conversation history
+local function transport_opts(options)
+  options = options or {}
+  if options.detached then
+    return { detached = true }
+  end
+  return { async = options.async }
+end
+
+-- Get conversation history. A detached call returns its own job id.
 function M.history(channel_id, callback, options)
   options = options or {}
 
-  api.api_request('conversations.history', {
+  return api.api_request('conversations.history', {
     channel = channel_id,
     limit = options.limit or 100,
     oldest = options.oldest,
@@ -67,7 +75,7 @@ function M.history(channel_id, callback, options)
     -- Second argument is an error string. has_more is a boolean and must not
     -- go there; callers concatenate that argument into a notification.
     callback(data.messages or {})
-  end, { async = options.async })
+  end, transport_opts(options))
 end
 
 -- Get conversation info
@@ -127,11 +135,11 @@ function M.mark(channel_id, timestamp, callback)
   end)
 end
 
--- Get thread replies
+-- Get thread replies. A detached call returns its own job id.
 function M.replies(channel_id, thread_ts, callback, options)
   options = options or {}
 
-  api.api_request('conversations.replies', {
+  return api.api_request('conversations.replies', {
     channel = channel_id,
     ts = thread_ts,
     limit = options.limit or 100,
@@ -147,7 +155,7 @@ function M.replies(channel_id, thread_ts, callback, options)
     -- Messages come in chronological order for threads.
     -- Second argument is an error string, not Slack's has_more boolean.
     callback(data.messages or {})
-  end, { async = options.async })
+  end, transport_opts(options))
 end
 
 -- One page of a thread, oldest first. The third callback argument is
