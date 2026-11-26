@@ -2469,6 +2469,13 @@ local thread_scan_settled = false
 local thread_scan_signature = nil
 -- A few histories at a time. One at a time is what made the dialog sit empty.
 local THREAD_FETCHES = 4
+-- After a workspace search, look up this many threads at once. The history
+-- fallback stays at one lookup so the newest request is the one that starts.
+local THREAD_PROBES = 8
+-- One search page holds 100 thread messages. A few pages cover the newest
+-- threads even when some are ones you do not follow. Then the scan stops.
+local SEARCH_PAGES = 3
+local SEARCH_KEEP = 40
 
 local function clip_snippet(text, limit)
   local snippet = vim.trim(display_text(text or ''):gsub('%s+', ' '))
@@ -2774,7 +2781,11 @@ function M.scan_threads(opts)
     inflight = 0,
     failed = false,
     done = false,
+    fast = false,
+    probe_width = 1,
     probe_left = 0,
+    found = 0,
+    seen_thread = {},
     started = {},
   }
 
@@ -2788,6 +2799,16 @@ function M.scan_threads(opts)
     end
     scan.done = true
     state.thread_scanning = false
+    -- Search already covered the workspace. Mark every sidebar channel so the
+    -- next T within a minute does not walk them. A failed scan stays unmarked.
+    if scan.fast and not scan.failed then
+      local now = vim.loop.now()
+      for _, channel in ipairs(state.channels or {}) do
+        if channel.id and channel.id ~= '' then
+          thread_scanned_at[channel.id] = now
+        end
+      end
+    end
     if not scan.failed then
       thread_scan_settled = true
     end
@@ -2850,16 +2871,18 @@ function M.scan_threads(opts)
     remember_scan_job(job)
   end
 
-  -- Newest of the current 20 first, one lookup at a time, so the newest
-  -- request is the one that starts first. A thread that drops out of the 20
-  -- after its lookup lets the next one start. Nothing older is looked up.
+  -- Newest of the current 20 first. A workspace search looks up several at
+  -- once. The channel walk stays at one, so the newest request starts first.
+  -- A thread that drops out of the 20 after its lookup lets the next one
+  -- start. Nothing older is looked up.
   fill_probes = function()
     if not still() then
       return
     end
     local pending = threads.unprobed()
+    local width = scan.probe_width or 1
     local index = 1
-    while scan.probe_left < 1 and pending[index] do
+    while scan.probe_left < width and pending[index] do
       local entry = pending[index]
       local key = tostring(entry.channel_id) .. '\0' .. tostring(entry.thread_ts)
       if not scan.started[key] then
@@ -2929,7 +2952,132 @@ function M.scan_threads(opts)
     end
   end
 
-  fill_history()
+  local function begin_probes()
+    scan.fast = true
+    scan.probe_width = THREAD_PROBES
+    fill_probes()
+  end
+
+  -- A search hit is a reply (thread_ts set) or the parent (reply_count, or the
+  -- same ts). Reply text is not the parent snippet. A permalink can carry the
+  -- thread when the hit itself does not.
+  local function note_match(match)
+    if type(match) ~= 'table' then
+      return
+    end
+    local channel_id = match.channel
+    if type(channel_id) == 'table' then
+      channel_id = channel_id.id
+    end
+    if type(channel_id) ~= 'string' or channel_id == '' then
+      local permalink = match.permalink
+      if type(permalink) == 'string' then
+        channel_id = permalink:match('/archives/([^/?#]+)')
+      end
+    end
+    if type(channel_id) ~= 'string' or channel_id == '' then
+      return
+    end
+    local ts = match.ts
+    if type(ts) ~= 'string' or ts == '' then
+      ts = nil
+    end
+    local thread_ts = match.thread_ts
+    if type(thread_ts) ~= 'string' or thread_ts == '' then
+      thread_ts = nil
+    end
+    local parent = false
+    if thread_ts and ts and thread_ts ~= ts then
+      parent = false
+    elseif thread_ts then
+      parent = true
+    else
+      local replies = tonumber(match.reply_count) or 0
+      if replies > 0 and ts then
+        thread_ts = ts
+        parent = true
+      end
+    end
+    if not thread_ts then
+      local permalink = match.permalink
+      if type(permalink) == 'string' then
+        thread_ts = permalink:match('thread_ts=([%d%.]+)')
+        if thread_ts == '' then
+          thread_ts = nil
+        elseif ts and thread_ts == ts then
+          parent = true
+        end
+      end
+    end
+    if not thread_ts or thread_ts == '' then
+      return
+    end
+    local key = channel_id .. '\0' .. thread_ts
+    if not scan.seen_thread[key] then
+      scan.seen_thread[key] = true
+      scan.found = scan.found + 1
+    end
+    local hint = {}
+    if parent then
+      if type(match.text) == 'string' then
+        hint.text = match.text
+      end
+      if type(match.user) == 'string' then
+        hint.user = match.user
+      end
+      hint.reply_count = match.reply_count
+    end
+    threads.observe_activity(channel_id, thread_ts, ts or thread_ts, hint)
+  end
+
+  -- The newest thread messages in the workspace. An empty or failed first page
+  -- falls back to reading channels, which is what a token without search does.
+  -- A later page that fails keeps the threads already found. This does not use
+  -- the search fallback's curl, and it does not notify.
+  local function discover(page)
+    if not still() then
+      return
+    end
+    local job
+    job = require('nvim-slack.api.search').recent_threads(page, function(matches, err, paging)
+      forget_scan_job(job)
+      if not still() then
+        return
+      end
+      matches = type(matches) == 'table' and matches or {}
+      paging = type(paging) == 'table' and paging or {}
+      if err then
+        if scan.found == 0 then
+          fill_history()
+        else
+          begin_probes()
+        end
+        return
+      end
+      for _, match in ipairs(matches) do
+        note_match(match)
+      end
+      if page == 1 and #matches == 0 and scan.found == 0 then
+        fill_history()
+        return
+      end
+      local pages = tonumber(paging.pages) or 1
+      if scan.found < SEARCH_KEEP and page < SEARCH_PAGES and page < pages and #matches > 0 then
+        discover(page + 1)
+        return
+      end
+      begin_probes()
+    end)
+    remember_scan_job(job)
+  end
+
+  -- No channels yet: do not search. A startup prefetch of an empty list must
+  -- not leave a search running into a later quiet window.
+  if not queue[1] then
+    fill_history()
+  else
+    discover(1)
+  end
 end
 
 local threads_return_view

@@ -145,7 +145,34 @@ elif "conversations.history" in text_argv and "C_QUIET" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100"}]}'
 elif "search.messages" in text_argv:
     query = slack_form("query")
-    if query == "rejected-scope" or query == "ledger":
+    if os.environ.get("NVIM_SLACK_RECENT_SEARCH") == "1" and query == "is:thread":
+        body = json.dumps({"ok": True, "messages": {"matches": [
+            {
+                "type": "message",
+                "user": "U_ZED",
+                "text": "newer reply on the recent thread",
+                "ts": "3000000002.000100",
+                "thread_ts": "3000000000.000100",
+                "channel": {"id": "C_RECENT", "name": "recent"},
+            },
+            {
+                "type": "message",
+                "user": "U_QUINN",
+                "text": "older reply on the other thread",
+                "ts": "3000000001.000100",
+                "thread_ts": "2900000000.000100",
+                "channel": "C_RECENT",
+            },
+            {
+                "type": "message",
+                "user": "U_ZED",
+                "text": "linked reply only",
+                "ts": "2800000001.000100",
+                "channel": {"id": "C_RECENT", "name": "recent"},
+                "permalink": "https://slack.example/archives/C_RECENT/p280?thread_ts=2800000000.000100&cid=C_RECENT",
+            },
+        ]}})
+    elif query == "rejected-scope" or query == "ledger":
         body = '{"ok":false,"error":"missing_scope"}'
     elif query == "notes deploy":
         body = json.dumps({"ok": True, "messages": {"matches": [
@@ -273,6 +300,29 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_BETAWS
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_NIA","text":"beta workspace chat","ts":"31.000"}]}'
 elif "conversations.history" in text_argv and slack_form("channel") == "C_FALLBACK":
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","subtype":"channel_join","user":"U_ZED","text":"ledger joined","ts":"22.000"},{"type":"message","user":"U_ZED","text":"fallback ledger note","ts":"21.000"}]}'
+elif "conversations.replies" in text_argv and slack_form("channel") == "C_RECENT":
+    ts = slack_form("ts")
+    parents = {
+        "3000000000.000100": ("recent parent one", "3000000002.000100"),
+        "2900000000.000100": ("recent parent two", "3000000001.000100"),
+        "2800000000.000100": ("linked parent", "2800000001.000100"),
+    }
+    found = parents.get(ts)
+    if not found:
+        body = '{"ok":true,"messages":[]}'
+    else:
+        text, latest = found
+        body = json.dumps({"ok": True, "messages": [{
+            "type": "message",
+            "user": "U_ZED",
+            "text": text,
+            "ts": ts,
+            "thread_ts": ts,
+            "reply_count": 2,
+            "latest_reply": latest,
+            "subscribed": True,
+            "unread_count": 1,
+        }]})
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -3021,6 +3071,119 @@ return M
     if table.concat(chat_lines(), '\n'):find('No recent threads', 1, true) then
       fail('n opened a threads list')
     end
+
+    ;(function()
+      threads_mod.reset()
+      vim.env.NVIM_SLACK_RECENT_SEARCH = '1'
+      state.channels = {
+        { id = 'C_DECOY1', name = 'decoy-one' },
+        { id = 'C_RECENT', name = 'recent' },
+        { id = 'C_DECOY2', name = 'decoy-two' },
+      }
+      state.loaded_channel_id = nil
+      state.current_channel = { id = 'C_RECENT', name = 'recent' }
+      state.view_mode = 'channel'
+      state.thread_parent = nil
+      state.thread_messages = {}
+      state.thread_ts = nil
+      local recent_seen = call_set()
+      press_t(state.messages_win)
+      if not vim.wait(20000, function()
+        local current = pickers_mod.last
+        local results = current and current.refreshed and current.refreshed.results
+        return current
+          and current.opts
+          and current.opts.prompt_title == 'Threads'
+          and state.view_mode == 'channel'
+          and state.thread_scanning == false
+          and results
+          and #results == 3
+      end, 20) then
+        local current = pickers_mod.last
+        local shown_rows = current and current.refreshed and current.refreshed.results or {}
+        local texts = {}
+        for _, entry in ipairs(shown_rows) do
+          texts[#texts + 1] = tostring(entry.display)
+        end
+        fail('a workspace search did not list the newest threads: ' .. table.concat(texts, ' | '))
+      end
+      local recent = pickers_mod.last
+      local recent_rows = recent.refreshed.results
+      local first = tostring(recent_rows[1].display)
+      local second = tostring(recent_rows[2].display)
+      local third = tostring(recent_rows[3].display)
+      if not first:find('#recent', 1, true) or not first:find('recent parent one', 1, true) then
+        fail('the newest searched thread is not first: ' .. first)
+      end
+      if not second:find('#recent', 1, true) or not second:find('recent parent two', 1, true) then
+        fail('the older searched thread is missing: ' .. second)
+      end
+      if not third:find('#recent', 1, true) or not third:find('linked parent', 1, true) then
+        fail('a permalink did not become a thread: ' .. third)
+      end
+      local joined = first .. '\n' .. second .. '\n' .. third
+      if joined:find('newer reply on the recent thread', 1, true)
+          or joined:find('older reply on the other thread', 1, true)
+          or joined:find('linked reply only', 1, true) then
+        fail('a thread row used the reply instead of the parent: ' .. joined)
+      end
+      local searches = 0
+      local saw_query = false
+      local reply_hits = { ['3000000000.000100'] = false, ['2900000000.000100'] = false, ['2800000000.000100'] = false }
+      for _, body in ipairs(new_calls(recent_seen)) do
+        if body:find('search.messages', 1, true) then
+          searches = searches + 1
+          if body:find('is%3Athread', 1, true) then
+            saw_query = true
+          end
+        end
+        if body:find('conversations.history', 1, true) then
+          fail('a thread search still read a channel history')
+        end
+        if body:find('C_DECOY1', 1, true) or body:find('C_DECOY2', 1, true) then
+          fail('a thread search read a channel it does not need')
+        end
+        if body:find('conversations.replies', 1, true) then
+          for ts in pairs(reply_hits) do
+            if body:find('ts=' .. ts, 1, true) then
+              reply_hits[ts] = true
+            end
+          end
+        end
+      end
+      if searches ~= 1 or not saw_query then
+        fail('the newest threads did not come from one thread search')
+      end
+      for ts, hit in pairs(reply_hits) do
+        if not hit then
+          fail('a searched thread was not looked up: ' .. ts)
+        end
+      end
+      require('nvim-slack.ui.thread_picker').dismiss()
+      local again = call_set()
+      press_t(state.messages_win)
+      if not vim.wait(2000, function()
+        local current = pickers_mod.last
+        local results = current and current.opts and current.opts.finder and current.opts.finder.results
+        return current
+          and current.opts.prompt_title == 'Threads'
+          and state.thread_scanning == false
+          and results
+          and #results == 3
+      end, 20) then
+        fail('a second T did not keep the searched threads')
+      end
+      for _, body in ipairs(new_calls(again)) do
+        if body:find('search.messages', 1, true)
+            or body:find('conversations.history', 1, true)
+            or body:find('conversations.replies', 1, true) then
+          fail('a second T fetched threads that were already searched')
+        end
+      end
+      require('nvim-slack.ui.thread_picker').dismiss()
+      vim.env.NVIM_SLACK_RECENT_SEARCH = nil
+      threads_mod.reset()
+    end)()
 
     require('nvim-slack.ui.thread_picker').dismiss()
     threads_mod.reset()

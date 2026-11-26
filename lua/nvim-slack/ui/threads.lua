@@ -1,6 +1,7 @@
--- The 20 most recent threads you follow, newest reply first. Slack has no
--- method that lists them, so this index is built from channel history plus one
--- conversations.replies probe per thread that can still place in that 20.
+-- The 20 most recent threads you follow, newest reply first. The scan reads
+-- them from one workspace search, then one conversations.replies probe per
+-- thread that can still place in that 20. When search is unavailable, the
+-- same index is built from one history page per channel.
 -- Older threads are not looked up. Probes run newest first, and a row is
 -- drawn only once every newer candidate in that 20 has been probed, so the
 -- list never fills with a batch that a later channel will wipe. Opening a
@@ -127,7 +128,11 @@ function M.observe_parent(channel_id, parent)
   if parent.reply_count ~= nil then
     entry.reply_count = tonumber(parent.reply_count) or entry.reply_count
   end
-  entry.latest_reply = parent.latest_reply or entry.latest_reply or thread_ts
+  local latest = parent.latest_reply or entry.latest_reply or thread_ts
+  if entry.latest_reply and entry.latest_reply ~= '' and M.ts_after(entry.latest_reply, latest) then
+    latest = entry.latest_reply
+  end
+  entry.latest_reply = latest
   if parent.subscribed ~= nil then
     entry.subscribed = parent.subscribed
   end
@@ -138,6 +143,40 @@ function M.observe_parent(channel_id, parent)
     entry.server_unread = tonumber(parent.unread_count) or 0
   end
   entry.probed_reply = entry.latest_reply
+  index[key] = entry
+  return entry
+end
+
+-- A recent thread message from workspace search. activity_ts is that
+-- message, which is the newest reply seen so far. The unread fields still
+-- come from a replies lookup. Reply text is not the parent snippet.
+function M.observe_activity(channel_id, thread_ts, activity_ts, hint)
+  if type(channel_id) ~= 'string' or channel_id == '' then
+    return nil
+  end
+  if type(thread_ts) ~= 'string' or thread_ts == '' then
+    return nil
+  end
+  hint = type(hint) == 'table' and hint or {}
+  local key = key_of(channel_id, thread_ts)
+  local entry = index[key] or blank_entry(channel_id, thread_ts)
+  local activity = activity_ts
+  if type(activity) ~= 'string' or activity == '' then
+    activity = thread_ts
+  end
+  if not entry.latest_reply or entry.latest_reply == '' or M.ts_after(activity, entry.latest_reply) then
+    entry.latest_reply = activity
+  end
+  if type(hint.text) == 'string' and hint.text ~= '' and (not entry.text or entry.text == '') then
+    entry.text = hint.text
+  end
+  if hint.user and (not entry.user or entry.user == '') then
+    entry.user = hint.user
+  end
+  local replies = tonumber(hint.reply_count)
+  if replies and replies > (tonumber(entry.reply_count) or 0) then
+    entry.reply_count = replies
+  end
   index[key] = entry
   return entry
 end
