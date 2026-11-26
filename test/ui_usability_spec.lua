@@ -136,7 +136,7 @@ elif "conversations.history" in text_argv and "C_QUIET" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_ZED","text":"old thread","ts":"1600000000.000100","thread_ts":"1600000000.000100","reply_count":4,"latest_reply":"1600000009.000100"}]}'
 elif "search.messages" in text_argv:
     query = slack_form("query")
-    if query == "rejected-scope":
+    if query == "rejected-scope" or query == "ledger":
         body = '{"ok":false,"error":"missing_scope"}'
     elif query == "notes deploy":
         body = json.dumps({"ok": True, "messages": {"matches": [
@@ -242,6 +242,8 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_SCROLL
     body = json.dumps({"ok": True, "has_more": False, "messages": msgs})
 elif "conversations.history" in text_argv and slack_form("channel") == "C_BETAWS":
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_NIA","text":"beta workspace chat","ts":"31.000"}]}'
+elif "conversations.history" in text_argv and slack_form("channel") == "C_FALLBACK":
+    body = '{"ok":true,"has_more":false,"messages":[{"type":"message","subtype":"channel_join","user":"U_ZED","text":"ledger joined","ts":"22.000"},{"type":"message","user":"U_ZED","text":"fallback ledger note","ts":"21.000"}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2920,29 +2922,104 @@ return M
 
   local notices = {}
   local real_notify = vim.notify
-  vim.notify = function(msg, level)
-    notices[#notices + 1] = tostring(msg)
-    return real_notify(msg, level)
-  end
-  picker.opts.on_input_filter_cb('rejected-scope')
-  vim.notify = real_notify
-  local rejected = false
-  for _, msg in ipairs(notices) do
-    if msg:find('missing_scope', 1, true) then
-      rejected = true
+  ;(function()
+    state.channels = {
+      { id = 'C_FALLBACK', name = 'fallback' },
+    }
+    notices = {}
+    vim.notify = function(msg, level)
+      notices[#notices + 1] = tostring(msg)
+      return real_notify(msg, level)
     end
-  end
-  if not rejected then
-    fail('a rejected search was not reported: ' .. table.concat(notices, ' | '))
-  end
-  if not body_has(new_calls(seen), 'search.messages', 'query=rejected-scope') then
-    fail('a rejected search was not sent to slack')
-  end
-  if (state.current_channel and state.current_channel.id) ~= before_id or state.view_mode ~= before_mode then
-    fail('a rejected search changed the open chat')
-  end
-  if table.concat(chat_lines(), '\n') ~= before_text then
-    fail('a rejected search changed the chat on screen')
+    local immediate = picker.opts.on_input_filter_cb('ledger')
+    if not immediate or not immediate.updated_finder then
+      vim.notify = real_notify
+      fail('a missing scope did not keep the message finder')
+    end
+    local function listed_note()
+      local results = picker.refreshed and picker.refreshed.results or {}
+      for _, entry in ipairs(results) do
+        local display = tostring(entry.display)
+        if display:find('fallback ledger note', 1, true) and display:find('#fallback', 1, true) then
+          return true
+        end
+      end
+      return false
+    end
+    if not vim.wait(20000, listed_note, 20) then
+      vim.notify = real_notify
+      local got = {}
+      local results = picker.refreshed and picker.refreshed.results or {}
+      for _, entry in ipairs(results) do
+        got[#got + 1] = tostring(entry.display)
+      end
+      fail('history search did not list the channel message: ' .. table.concat(got, ' | '))
+    end
+    vim.notify = real_notify
+    for _, msg in ipairs(notices) do
+      if msg:find('Search failed', 1, true) or msg:find('missing_scope', 1, true) then
+        fail('a history search reported the missing scope: ' .. msg)
+      end
+    end
+    if not body_has(new_calls(seen), 'search.messages', 'query=ledger') then
+      fail('history search did not try slack search first')
+    end
+    if not body_has(new_calls(seen), 'conversations.history', 'C_FALLBACK') then
+      fail('history search did not read the listed channel')
+    end
+    if (state.current_channel and state.current_channel.id) ~= before_id or state.view_mode ~= before_mode then
+      fail('a history search changed the open chat')
+    end
+    if table.concat(chat_lines(), '\n') ~= before_text then
+      fail('a history search changed the chat on screen')
+    end
+    for _, entry in ipairs(picker.refreshed.results or {}) do
+      if tostring(entry.display):find('ledger joined', 1, true) then
+        fail('a join message was listed')
+      end
+    end
+
+    local before_filter = call_set()
+    local none = picker.opts.on_input_filter_cb('zzzz-absent')
+    local none_rows = none and none.updated_finder and none.updated_finder.results or nil
+    if not none_rows or #none_rows ~= 0 then
+      fail('a history search kept a non-matching row')
+    end
+    local again = picker.opts.on_input_filter_cb('ledger')
+    local hit
+    local rows = again and again.updated_finder and again.updated_finder.results or {}
+    for _, entry in ipairs(rows) do
+      if tostring(entry.display):find('fallback ledger note', 1, true) then
+        hit = entry
+      end
+    end
+    if not hit then
+      fail('filtering back to the query dropped the history hit')
+    end
+    local extra = new_calls(before_filter)
+    if body_has(extra, 'search.messages') or body_has(extra, 'conversations.history') then
+      fail('a second prompt searched slack again')
+    end
+
+    local action_state = require('telescope.actions.state')
+    action_state.set_selected_entry(hit)
+    actions.selected(0)
+    if not state.current_channel or state.current_channel.id ~= 'C_FALLBACK' or state.view_mode ~= 'channel' then
+      fail('enter on a history hit did not open that chat: ' .. tostring(state.view_mode) .. ' ' .. tostring(state.current_channel and state.current_channel.id))
+    end
+    if not table.concat(chat_lines(), '\n'):find('fallback ledger note', 1, true) then
+      fail('enter on a history hit did not show the message: ' .. table.concat(chat_lines(), ' | '))
+    end
+    state.channels = {
+      { id = 'C_ALPHA', name = 'alpha' },
+      { id = 'C_BETA', name = 'beta' },
+    }
+  end)()
+
+  press_search()
+  picker = pickers.last
+  if not picker or type(picker.opts.on_input_filter_cb) ~= 'function' then
+    fail('slack search did not open a new telescope picker')
   end
 
   local listed = picker.opts.on_input_filter_cb('notes deploy')

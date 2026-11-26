@@ -83,9 +83,9 @@ This tells Slack what your app can do as you.
 - `reactions:write` - Add emoji reactions
 - `files:read` - See files shared with you and download them
 - `files:write` - Upload a clipboard image with a message
-- `search:read` - Search messages across chats
+- `search:read.public` - Search public channels through Slack. `search:read.private`, `search:read.im`, and `search:read.mpim` cover the other chats. `<leader>fw` still searches recent messages in the channels already listed when those scopes are missing
 
-Adding `files:read` to an app that is already installed requires reinstalling it to the workspace. Adding `search:read` or `files:write` requires the same reinstall.
+Adding `files:read` to an app that is already installed requires reinstalling it to the workspace. Adding a search scope or `files:write` requires the same reinstall.
 
 ### Step 3: Install App to Workspace
 
@@ -158,7 +158,7 @@ The channel list, the chat, and the composer are ordinary Neovim windows, same a
 
 The direction is relative to the window you are in. From the chat, left moves to the channel list. From the channel list, left again leaves Neovim and selects the tmux pane on the left when there is one. The same rule applies down from the composer and right from the chat. `h`, `j`, `k`, and `l` stay inside the current pane. `n` in the chat leaves a thread.
 
-`<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat, and a thread reply opens that thread with the match on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. The search is a Slack request, so the user token needs the `search:read` scope. Without Telescope the key does not search.
+`<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat, and a thread reply opens that thread with the match on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. Slack search is used when the token allows it. Otherwise the key searches recent messages in the channels already listed. Without Telescope the key does not search.
 
 `<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the chats you opened. `W` opens a dialog of your workspaces and does not change the chat until you press Enter. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
 
