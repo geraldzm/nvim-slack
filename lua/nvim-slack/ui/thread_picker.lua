@@ -269,10 +269,10 @@ function M.open()
   end
 
   local threads = require('nvim-slack.ui.threads')
-  -- The index is filled when the channel list loads. Open on those rows
-  -- instead of an empty dialog that fills one thread at a time.
+  -- Paint the index already in memory. A later T must not open empty while
+  -- those threads are still known, and it must not ask Slack for them again.
   local ready = ui.threads_ready()
-  local rows = ready and threads.reveal() or {}
+  local rows = threads.reveal()
   local prompt = ''
 
   local function make_finder()
@@ -289,8 +289,16 @@ function M.open()
         local label = label_of(entry)
         return {
           value = entry,
-          display = label,
           ordinal = label,
+          -- Telescope calls this when it draws the row. Unread covers the
+          -- whole row, not only the "N new" words.
+          display = function(made)
+            local text = label_of(made.value or entry)
+            if threads.is_unread(made.value or entry) then
+              return text, { { { 0, #text }, 'SlackUnread' } }
+            end
+            return text
+          end,
         }
       end,
     })

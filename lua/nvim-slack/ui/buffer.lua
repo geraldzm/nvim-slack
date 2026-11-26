@@ -2743,8 +2743,9 @@ local function stop_scan_jobs()
   end
 end
 
--- The index is the current channel list, every channel was read or skipped
--- within the last minute, and the newest 20 have been probed.
+-- The index matches the current channel list and the newest 20 have been
+-- probed. Time passing does not make a filled index missing. The clock is
+-- read so a later minute is not treated as a reason to fetch again.
 function M.threads_ready()
   if state.thread_scanning or not thread_scan_settled then
     return false
@@ -2756,12 +2757,12 @@ function M.threads_ready()
     return false
   end
   local now = vim.loop.now()
+  if now < 0 then
+    return false
+  end
   for _, channel in ipairs(state.channels or {}) do
-    if channel.id and channel.id ~= '' then
-      local seen = thread_scanned_at[channel.id]
-      if not seen or (now - seen) >= 60000 then
-        return false
-      end
+    if channel.id and channel.id ~= '' and not thread_scanned_at[channel.id] then
+      return false
     end
   end
   return true
@@ -2880,8 +2881,8 @@ function M.scan_threads(opts)
     end
     scan.done = true
     state.thread_scanning = false
-    -- Search already covered the workspace. Mark every sidebar channel so the
-    -- next T within a minute does not walk them. A failed scan stays unmarked.
+    -- Search already covered the workspace. Mark every sidebar channel so a
+    -- later open does not walk them again. A failed scan stays unmarked.
     if scan.fast and not scan.failed then
       local now = vim.loop.now()
       for _, channel in ipairs(state.channels or {}) do

@@ -116,6 +116,12 @@ elif "auth.test" in text_argv and "xoxp-dummy-workspace-broken" in text_stdin:
     body = '{"ok":false,"error":"invalid_auth"}'
 elif "conversations.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
     body = '{"ok":true,"channels":[{"id":"C_BETAWS","name":"beta-room","has_unreads":true},{"id":"D_NIA","is_im":true,"user":"U_NIA"}]}'
+elif "conversations.list" in text_argv and os.environ.get("NVIM_SLACK_LIST_THREADS") == "1":
+    body = json.dumps({"ok": True, "channels": [
+        {"id": "C_STALE", "name": "a-stale"},
+        {"id": "C_MID", "name": "b-mid"},
+        {"id": "C_FRESH", "name": "c-fresh"},
+    ]})
 elif "users.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
     body = '{"ok":true,"members":[{"id":"U_NIA","name":"nia","real_name":"Nia West","profile":{"display_name":"Nia West"}}]}'
 elif "users.list" in text_argv:
@@ -2648,6 +2654,11 @@ function finders.new_table(opts)
   for i, item in ipairs(source) do
     local entry = maker and maker(item) or item
     if entry then
+      if type(entry.display) == 'function' then
+        local text, hl = entry:display()
+        entry.highlights = hl
+        entry.display = text
+      end
       entry.index = entry.index or i
       results[#results + 1] = entry
     end
@@ -2804,12 +2815,26 @@ return M
     if not stayed:find('pane stays on this chat', 1, true) then
       fail('thread dialog fixture did not render the open chat: ' .. stayed)
     end
-    state.channels = {
-      { id = 'C_STALE', name = 'stale' },
-      { id = 'C_MID', name = 'mid' },
-      { id = 'C_FRESH', name = 'fresh' },
-    }
     state.loaded_channel_id = nil
+    vim.env.NVIM_SLACK_LIST_THREADS = '1'
+    local seen = call_set()
+    ui.refresh_channels()
+    vim.env.NVIM_SLACK_LIST_THREADS = nil
+    if not state.channels[1] or state.channels[1].id ~= 'C_STALE' then
+      fail('the channel list did not load the thread channels')
+    end
+    if not vim.wait(5000, function()
+      for _, body in ipairs(new_calls(seen)) do
+        if body:find('conversations.history', 1, true)
+            or body:find('conversations.replies', 1, true)
+            or body:find('search.messages', 1, true) then
+          return true
+        end
+      end
+      return false
+    end, 20) then
+      fail('the thread fill did not start when the channel list loaded')
+    end
 
     local function thread_ids(lines)
       local ids = {}
@@ -2829,7 +2854,6 @@ return M
       vim.api.nvim_feedkeys('T', 'x', false)
     end
 
-    local seen = call_set()
     press_t(state.messages_win)
     if not vim.wait(20000, function()
       local picker = pickers_mod.last
@@ -3040,6 +3064,146 @@ return M
     end
     require('nvim-slack.ui.thread_picker').dismiss()
 
+    ;(function()
+      local real_now = vim.loop.now
+      vim.loop.now = function()
+        return real_now() + 120000
+      end
+      local clock_seen = call_set()
+      press_t(state.messages_win)
+      local opened = vim.wait(2000, function()
+        local current = pickers_mod.last
+        local results = current and current.opts and current.opts.finder and current.opts.finder.results
+        return current
+          and current.opts.prompt_title == 'Threads'
+          and results
+          and #results == limit
+      end, 20)
+      local clock_picker = pickers_mod.last
+      local clock_results = clock_picker and clock_picker.opts and clock_picker.opts.finder and clock_picker.opts.finder.results or {}
+      vim.loop.now = real_now
+      local clock_ids = thread_ids(clock_results)
+      if not opened or #clock_ids ~= limit or clock_ids[1] ~= total or clock_ids[#clock_ids] ~= oldest_kept then
+        fail('threads were gone after a minute: ' .. table.concat(clock_ids, ','))
+      end
+      if state.view_mode ~= 'channel' or table.concat(chat_lines(), '\n') ~= stayed then
+        fail('T after a minute replaced the chat')
+      end
+      local fetched = vim.wait(1000, function()
+        for _, body in ipairs(new_calls(clock_seen)) do
+          if body:find('conversations.history', 1, true)
+              or body:find('conversations.replies', 1, true)
+              or body:find('search.messages', 1, true) then
+            return true
+          end
+        end
+        return false
+      end, 20)
+      if fetched then
+        fail('T after a minute fetched threads that were already shown')
+      end
+      require('nvim-slack.ui.thread_picker').dismiss()
+    end)()
+
+    ;(function()
+      threads_mod.observe_parent('C_FRESH', {
+        text = 'thread incoming',
+        ts = '2100000001.000100',
+        thread_ts = '2100000001.000100',
+        latest_reply = '2100000001.000200',
+        subscribed = true,
+        last_read = '2100000001.000100',
+        unread_count = 3,
+        reply_count = 2,
+        user = 'U_ZED',
+      })
+      local newer_seen = call_set()
+      press_t(state.messages_win)
+      local opened = vim.wait(2000, function()
+        local current = pickers_mod.last
+        local results = current and current.opts and current.opts.finder and current.opts.finder.results
+        if not current or not current.opts or current.opts.prompt_title ~= 'Threads' or not results or #results == 0 then
+          return false
+        end
+        for _, entry in ipairs(results) do
+          if tostring(entry.display):find('thread incoming', 1, true) then
+            return true
+          end
+        end
+        return false
+      end, 20)
+      local newer = pickers_mod.last
+      local newer_rows = newer and newer.opts and newer.opts.finder and newer.opts.finder.results or {}
+      if not opened or #newer_rows == 0 then
+        fail('a newer thread opened an empty dialog')
+      end
+      local saw_incoming = false
+      local caught_up = false
+      local caught_colored = false
+      for _, entry in ipairs(newer_rows) do
+        local text = tostring(entry.display)
+        if text:find('thread incoming', 1, true) then
+          saw_incoming = true
+          local blocks = entry.highlights
+          local colored = false
+          if type(blocks) == 'table' then
+            for _, block in ipairs(blocks) do
+              local range = block[1]
+              if block[2] == 'SlackUnread' and type(range) == 'table' and range[1] == 0 and range[2] == #text then
+                colored = true
+              end
+            end
+          end
+          if not colored then
+            fail('an unread thread row has no highlight: ' .. text)
+          end
+        end
+        if text:find('thread ' .. total, 1, true) and not text:find('thread incoming', 1, true) then
+          caught_up = true
+          local blocks = entry.highlights
+          if type(blocks) == 'table' then
+            for _, block in ipairs(blocks) do
+              if block[2] == 'SlackUnread' then
+                caught_colored = true
+              end
+            end
+          end
+        end
+      end
+      if not saw_incoming then
+        fail('a newer thread did not enter the list')
+      end
+      if not caught_up then
+        fail('a caught-up thread is missing from the dialog')
+      end
+      if caught_colored then
+        fail('a caught-up thread used the unread highlight')
+      end
+      local newer_ids = thread_ids(newer_rows)
+      if #newer_ids ~= limit - 1 then
+        fail('a newer thread did not take one place in the list: ' .. table.concat(newer_ids, ','))
+      end
+      for _, id in ipairs(newer_ids) do
+        if id == oldest_kept then
+          fail('an older thread stayed after a newer one arrived')
+        end
+      end
+      local fetched = vim.wait(1000, function()
+        for _, body in ipairs(new_calls(newer_seen)) do
+          if body:find('conversations.history', 1, true)
+              or body:find('conversations.replies', 1, true)
+              or body:find('search.messages', 1, true) then
+            return true
+          end
+        end
+        return false
+      end, 20)
+      if fetched then
+        fail('a newer thread made Slack reload the list')
+      end
+      require('nvim-slack.ui.thread_picker').dismiss()
+    end)()
+
     vim.env.NVIM_SLACK_THREAD_FIXTURE = nil
     threads_mod.reset()
     state.channels = {
@@ -3089,6 +3253,24 @@ return M
     if joined:find('old thread', 1, true) or joined:find('#quiet', 1, true) then
       fail('a thread you do not follow was listed: ' .. joined)
     end
+    ;(function()
+      for _, entry in ipairs(picker.refreshed.results) do
+        local text = tostring(entry.display)
+        local colored = false
+        local blocks = entry.highlights
+        if type(blocks) == 'table' then
+          for _, block in ipairs(blocks) do
+            local range = block[1]
+            if block[2] == 'SlackUnread' and type(range) == 'table' and range[1] == 0 and range[2] == #text then
+              colored = true
+            end
+          end
+        end
+        if not colored then
+          fail('an unread thread row has no highlight: ' .. text)
+        end
+      end
+    end)()
     local probed = false
     for _, body in ipairs(new_calls(unread_seen)) do
       if body:find('conversations.replies', 1, true) and body:find('C_UNREAD', 1, true) then
