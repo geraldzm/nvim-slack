@@ -348,6 +348,68 @@ function M.format_references(text, channel_name)
   return table.concat(parts), missing, spans
 end
 
+-- Slack archive links hide the dot in the message timestamp. The last six
+-- digits are the fraction: p1600000001000100 is 1600000001.000100.
+local function timestamp_from_permalink(digits)
+  if type(digits) ~= 'string' or not digits:match('^%d+$') or #digits <= 6 then
+    return nil
+  end
+  return digits:sub(1, #digits - 6) .. '.' .. digits:sub(#digits - 5)
+end
+
+-- The Slack message named by an archive URL in this display line.
+-- col is the 1-based byte under the cursor. The URL under the cursor wins.
+-- A line that is only that URL also matches when the cursor is on the indent.
+function M.slack_message_link(line, col)
+  if type(line) ~= 'string' or line == '' then
+    return nil
+  end
+  col = tonumber(col) or 1
+  if col < 1 then
+    col = 1
+  end
+  local pattern = 'https?://[%w%.%-]+%.slack%.com/archives/([CDG][A-Za-z0-9_]+)/p(%d+)'
+  local found = {}
+  local from = 1
+  while from <= #line do
+    local start_at, end_at, channel_id, digits = line:find(pattern, from)
+    if not start_at then
+      break
+    end
+    local query = line:sub(end_at + 1):match('^([%?&][^%s<>]*)') or ''
+    query = query:gsub('[%)%]%,%.%;%:]+$', '')
+    local finish = end_at + #query
+    local decoded = query:gsub('&amp;', '&'):gsub('&#38;', '&')
+    local thread_ts = decoded:match('[?&]thread_ts=([%d%.]+)')
+    if thread_ts == '' then
+      thread_ts = nil
+    end
+    local ts = timestamp_from_permalink(digits)
+    if ts then
+      found[#found + 1] = {
+        channel_id = channel_id,
+        ts = ts,
+        thread_ts = thread_ts,
+        start_col = start_at,
+        end_col = finish,
+      }
+    end
+    from = math.max(finish, end_at) + 1
+  end
+  for _, link in ipairs(found) do
+    if col >= link.start_col and col <= link.end_col then
+      return link
+    end
+  end
+  if #found == 1 then
+    local link = found[1]
+    if vim.trim(line) == line:sub(link.start_col, link.end_col) then
+      return link
+    end
+  end
+  return nil
+end
+
 -- Parse Slack's mrkdwn format
 function M.parse_mrkdwn(text)
   -- References first. The generic angle-bracket pass used to turn

@@ -340,8 +340,12 @@ function M.setup_message_buffer()
       M.open_listed_thread()
       return
     end
-    -- A file line downloads that file. Message text still saves or opens the thread.
+    -- A file line downloads that file. A Slack archive link opens that
+    -- message. Other message text still saves or opens the thread.
     if M.download_message_file() then
+      return
+    end
+    if not M.message_dirty() and M.open_link_at_cursor() then
       return
     end
     if not M.save_message_edit() then
@@ -1174,6 +1178,29 @@ local function search_reply_parent(match)
   if from_link and from_link ~= ts then
     return from_link
   end
+end
+
+-- Enter on a Slack archive link. The cursor may sit on the indent when the
+-- line is only that link. A link into a thread opens the thread on that
+-- reply and keeps the messages sent after it.
+function M.open_link_at_cursor()
+  local win = state.messages_win
+  local buf = state.messages_buf
+  if not win or not vim.api.nvim_win_is_valid(win) or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local row = vim.api.nvim_buf_get_lines(buf, cursor[1] - 1, cursor[1], false)[1] or ''
+  local link = require('nvim-slack.utils').slack_message_link(row, cursor[2] + 1)
+  if not link then
+    return false
+  end
+  M.open_search_hit({
+    channel = { id = link.channel_id },
+    ts = link.ts,
+    thread_ts = link.thread_ts,
+  })
+  return true
 end
 
 function M.open_search_hit(match)

@@ -752,6 +752,122 @@ if linked:find('<http', 1, true) or linked:find('|example', 1, true) then
 end
 line('links_are_urls=true')
 
+;(function()
+  local sample = 'https://example.invalid/archives/C_ARCHIVE/p1600000001000100?thread_ts=1600000000.000100&cid=C_ARCHIVE'
+  local parsed = utils.slack_message_link('    ' .. sample, 1)
+  if not parsed or parsed.channel_id ~= 'C_ARCHIVE' or parsed.ts ~= '1600000001.000100' or parsed.thread_ts ~= '1600000000.000100' then
+    fail('a slack archive link was not the message: ' .. vim.inspect(parsed))
+  end
+  local escaped = sample:gsub('&', '&amp;')
+  local from_escape = utils.slack_message_link(escaped, 8)
+  if not from_escape or from_escape.thread_ts ~= '1600000000.000100' or from_escape.ts ~= '1600000001.000100' then
+    fail('an escaped slack archive link was not the message')
+  end
+  local mixed = '    see ' .. sample .. ' please'
+  if utils.slack_message_link(mixed, 1) then
+    fail('words beside a link were treated as the link')
+  end
+  local on_url = utils.slack_message_link(mixed, mixed:find('https', 1, true))
+  if not on_url or on_url.channel_id ~= 'C_ARCHIVE' then
+    fail('the cursor on a link did not select it')
+  end
+
+  local thread_link = 'https://example.invalid/archives/C_THREAD/p1800000011000200?thread_ts=1800000010.000100&cid=C_THREAD'
+  state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.thread_ts = nil
+  state.focus_ts = nil
+  state.loaded_channel_id = 'C_ALPHA'
+  state.follow_bottom = true
+  state.messages = {
+    {
+      type = 'message',
+      user = 'U_QUINN',
+      text = thread_link .. '\nthe first two items on this list are done',
+      ts = '12.000',
+    },
+  }
+  ui.render_messages({ ignore_edits = true })
+  vim.api.nvim_set_current_win(state.messages_win)
+  local rows = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+  local link_row, prose_row
+  for i, row in ipairs(rows) do
+    if row:find(thread_link, 1, true) then
+      link_row = i
+    end
+    if row:find('the first two items', 1, true) then
+      prose_row = i
+    end
+  end
+  if not link_row or not prose_row then
+    fail('the slack link was not on its own line')
+  end
+  vim.api.nvim_win_set_cursor(state.messages_win, { prose_row, 0 })
+  if ui.open_link_at_cursor() then
+    fail('enter on the words followed the link on another line')
+  end
+  vim.api.nvim_win_set_cursor(state.messages_win, { link_row, 0 })
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<CR>', true, false, true), 'x', false)
+  if not vim.wait(20000, function()
+    local text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+    return state.view_mode == 'thread'
+      and state.current_channel
+      and state.current_channel.id == 'C_THREAD'
+      and text:find('the billing reply you wanted', 1, true)
+      and text:find('later billing note 1', 1, true)
+      and text:find('billing thread started', 1, true)
+      and state.selected_message
+      and tostring(state.selected_message.ts) == '1800000011.000200'
+  end, 20) then
+    fail('enter on a thread link did not open that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
+  end
+
+  local channel_link = 'https://example.invalid/archives/C_SEARCH/p1800000001000100'
+  state.messages = {
+    { type = 'message', user = 'U_ZED', text = channel_link, ts = '13.000' },
+  }
+  state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.thread_ts = nil
+  state.focus_ts = nil
+  state.follow_bottom = true
+  ui.render_messages({ ignore_edits = true })
+  rows = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+  link_row = nil
+  for i, row in ipairs(rows) do
+    if row:find(channel_link, 1, true) then
+      link_row = i
+    end
+  end
+  if not link_row then
+    fail('the channel link was not shown')
+  end
+  vim.api.nvim_win_set_cursor(state.messages_win, { link_row, 0 })
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<CR>', true, false, true), 'x', false)
+  if not vim.wait(20000, function()
+    local text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+    return state.view_mode == 'channel'
+      and state.current_channel
+      and state.current_channel.id == 'C_SEARCH'
+      and text:find('ship the deploy notes tonight', 1, true)
+      and text:find('newer deploy note 1', 1, true)
+      and state.selected_message
+      and tostring(state.selected_message.ts) == '1800000001.000100'
+  end, 20) then
+    fail('enter on a channel link did not open that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
+  end
+  state.focus_ts = nil
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.thread_messages = {}
+  state.thread_ts = nil
+  line('message_links=true')
+end)()
+
 state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
 state.view_mode = 'channel'
 state.thread_parent = nil
