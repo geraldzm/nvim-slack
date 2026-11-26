@@ -8,6 +8,20 @@ local function label_of(entry)
   return require('nvim-slack.ui.buffer').thread_picker_label(entry)
 end
 
+-- The prompt is a case-insensitive Vim regular expression, very magic, so
+-- `mina.*task` keeps a row where mina appears and task appears later.
+-- An unfinished pattern does not compile, and is matched as plain text.
+local function row_matches(label, needle)
+  if needle == '' then
+    return true
+  end
+  local ok, regex = pcall(vim.regex, '\\v\\c' .. needle)
+  if ok and regex then
+    return regex:match_str(label) ~= nil
+  end
+  return string.find(label, needle, 1, true) ~= nil
+end
+
 local function preview_key(entry)
   return tostring(entry.channel_id or '') .. ':' .. tostring(entry.thread_ts or '')
 end
@@ -231,11 +245,10 @@ function M.open()
   local prompt = ''
 
   local function make_finder()
-    local needle = string.lower(vim.trim(prompt))
+    local needle = vim.trim(prompt)
     local shown = {}
     for _, entry in ipairs(rows) do
-      local label = string.lower(label_of(entry))
-      if needle == '' or string.find(label, needle, 1, true) then
+      if row_matches(label_of(entry), needle) then
         shown[#shown + 1] = entry
       end
     end

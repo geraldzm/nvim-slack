@@ -2764,6 +2764,33 @@ return M
     if #restored_ids ~= limit or restored_ids[1] ~= total then
       fail('clearing the prompt did not restore the newest threads')
     end
+    local spanned = picker.opts.on_input_filter_cb('fresh.*thread ' .. total)
+    local spanned_rows = spanned and spanned.updated_finder and spanned.updated_finder.results or {}
+    if #spanned_rows ~= 1 or not tostring(spanned_rows[1].display):find('thread ' .. total, 1, true) then
+      fail('a regex prompt did not keep the thread: ' .. tostring(spanned_rows[1] and spanned_rows[1].display))
+    end
+    local ignore_case = picker.opts.on_input_filter_cb('FRESH.*THREAD ' .. total)
+    local ignore_rows = ignore_case and ignore_case.updated_finder and ignore_case.updated_finder.results or {}
+    if #ignore_rows ~= 1 or not tostring(ignore_rows[1].display):find('thread ' .. total, 1, true) then
+      fail('a regex prompt is case sensitive')
+    end
+    local several = picker.opts.on_input_filter_cb('fresh.*thread 2')
+    local several_rows = several and several.updated_finder and several.updated_finder.results or {}
+    local several_ids = thread_ids(several_rows)
+    if #several_ids ~= 8 or several_ids[1] ~= total then
+      fail('a regex prompt did not keep the later fresh threads: ' .. table.concat(several_ids, ', '))
+    end
+    local backwards = picker.opts.on_input_filter_cb('thread ' .. total .. '.*fresh')
+    local backwards_rows = backwards and backwards.updated_finder and backwards.updated_finder.results or {}
+    if #backwards_rows ~= 0 then
+      fail('a regex prompt matched text out of order')
+    end
+    local unfinished = picker.opts.on_input_filter_cb('[')
+    local unfinished_rows = unfinished and unfinished.updated_finder and unfinished.updated_finder.results or {}
+    if #unfinished_rows ~= 0 then
+      fail('an unfinished regex kept a thread')
+    end
+    picker.opts.on_input_filter_cb('')
 
     require('nvim-slack.ui.thread_picker').dismiss()
     if state.view_mode ~= 'channel' or table.concat(chat_lines(), '\n') ~= stayed then
