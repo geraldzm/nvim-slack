@@ -823,6 +823,27 @@ line('links_are_urls=true')
   end, 20) then
     fail('enter on a thread link did not open that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
   end
+  ui.jump_chat(-1)
+  local returned = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  if state.view_mode ~= 'channel' or not state.current_channel or state.current_channel.id ~= 'C_ALPHA' or not returned:find(thread_link, 1, true) then
+    fail('ctrl-o after a link did not return to the chat: ' .. tostring(state.view_mode) .. ' ' .. returned)
+  end
+  if not state.selected_message or tostring(state.selected_message.ts) ~= '12.000' then
+    fail('ctrl-o after a link did not return to that message: ' .. tostring(state.selected_message and state.selected_message.ts))
+  end
+  ui.jump_chat(1)
+  if not vim.wait(20000, function()
+    local text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+    return state.view_mode == 'thread'
+      and state.current_channel
+      and state.current_channel.id == 'C_THREAD'
+      and text:find('the billing reply you wanted', 1, true)
+      and text:find('later billing note 1', 1, true)
+      and state.selected_message
+      and tostring(state.selected_message.ts) == '1800000011.000200'
+  end, 20) then
+    fail('ctrl-i after a link did not return to that message: ' .. tostring(state.view_mode) .. ' ' .. table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), ' | '))
+  end
 
   local channel_link = 'https://example.invalid/archives/C_SEARCH/p1800000001000100'
   state.messages = {

@@ -1023,7 +1023,20 @@ local function chat_parent(parent)
   }
 end
 
+-- The message on screen, so Ctrl-O can return to it and Ctrl-I can come back.
+local function place_focus()
+  if state.focus_ts and state.focus_ts ~= '' then
+    return tostring(state.focus_ts)
+  end
+  local ts = state.selected_message and state.selected_message.ts
+  if ts and ts ~= '' then
+    return tostring(ts)
+  end
+  return nil
+end
+
 local function chat_place()
+  local focus_ts = place_focus()
   if state.view_mode == 'thread' and state.current_channel and state.current_channel.id then
     local parent = chat_parent(state.thread_parent)
     if not parent then
@@ -1036,6 +1049,7 @@ local function chat_place()
       channel = state.current_channel,
       parent = parent,
       origin = state.thread_origin,
+      focus_ts = focus_ts,
     }
   end
   if state.view_mode == 'channel' and state.current_channel and state.current_channel.id then
@@ -1043,6 +1057,7 @@ local function chat_place()
       kind = 'channel',
       channel_id = state.current_channel.id,
       channel = state.current_channel,
+      focus_ts = focus_ts,
     }
   end
   return nil
@@ -1213,6 +1228,10 @@ function M.open_search_hit(match)
     return
   end
   M.stop_thread_scan()
+  -- Keep the chat on screen as the place Ctrl-O returns to, including the
+  -- message under the cursor. The visit below is what Ctrl-I opens again.
+  M.sync_selected_message()
+  remember_chat()
   local ts = match.ts and tostring(match.ts) or nil
   local parent_ts = search_reply_parent(match)
   if parent_ts then
@@ -1238,6 +1257,10 @@ end
 
 local function show_chat(place)
   M.stop_thread_scan()
+  local opts = nil
+  if place.focus_ts and place.focus_ts ~= '' then
+    opts = { focus_ts = place.focus_ts }
+  end
   if place.kind == 'channel' and place.channel then
     local channel = place.channel
     for i, item in ipairs(state.channels or {}) do
@@ -1247,7 +1270,7 @@ local function show_chat(place)
         break
       end
     end
-    activate_channel(channel)
+    activate_channel(channel, opts)
     return true
   end
   if place.kind == 'thread' and place.channel and place.parent then
@@ -1258,7 +1281,7 @@ local function show_chat(place)
         break
       end
     end
-    activate_thread(channel, place.parent, place.origin)
+    activate_thread(channel, place.parent, place.origin, opts)
     return true
   end
   return false
@@ -1750,18 +1773,23 @@ function M.refresh_messages(opts)
   if M.message_dirty() and not opts.force then
     return
   end
-  if not opts.force and already_shown and known ~= nil then
+  local focus = focus_of(opts)
+  -- Back from a link: the message is already loaded, so only scroll to it.
+  if focus and not opts.force and state.loaded_channel_id == channel_id and list_has_ts(state.messages, focus) then
+    M.render_messages({ ignore_edits = true, focus_ts = focus })
+    return
+  end
+  if not opts.force and not focus and already_shown and known ~= nil then
     return
   end
 
   -- Buffer was recreated, but this channel's messages are already loaded.
-  if not opts.force and known ~= nil and state.loaded_channel_id == channel_id then
+  if not opts.force and not focus and known ~= nil and state.loaded_channel_id == channel_id then
     M.render_messages()
     return
   end
 
   local conversations = require('nvim-slack.api.conversations')
-  local focus = focus_of(opts)
   if focus then
     local collected = {}
     local seen = {}
@@ -1835,18 +1863,23 @@ function M.refresh_thread(opts)
   if M.message_dirty() and not opts.force then
     return
   end
-  if not opts.force and already_shown and known ~= nil then
+  local focus = focus_of(opts)
+  if focus and not opts.force and state.loaded_thread_key == key and list_has_ts(state.thread_messages, focus) then
+    state.view_mode = 'thread'
+    M.render_thread({ ignore_edits = true, focus_ts = focus })
+    return
+  end
+  if not opts.force and not focus and already_shown and known ~= nil then
     return
   end
 
-  if not opts.force and known ~= nil and state.loaded_thread_key == key then
+  if not opts.force and not focus and known ~= nil and state.loaded_thread_key == key then
     state.view_mode = 'thread'
     M.render_thread()
     return
   end
 
   local conversations = require('nvim-slack.api.conversations')
-  local focus = focus_of(opts)
   if focus then
     local collected = {}
     local seen_ts = {}
