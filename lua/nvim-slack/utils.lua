@@ -99,7 +99,38 @@ function M.curl_async_stop()
   end
 end
 
-function M.curl_async(opts)
+local function finish_async_response(chunks, code, opts)
+  -- Schedule so the last stdout chunk is already in `chunks`. jobstart
+  -- keeps a trailing empty field when the stream ends in a newline; the
+  -- status code is the last non-empty line, not that field.
+  vim.schedule(function()
+    if not opts.callback then
+      return
+    end
+    if code ~= 0 then
+      opts.callback({
+        status = 0,
+        error = 'curl failed with exit code: ' .. code,
+      })
+      return
+    end
+    local text = table.concat(chunks, '\n'):gsub('%s+$', '')
+    local status_code = tonumber(text:match('\n(%d%d%d)%s*$') or text:match('^(%d%d%d)%s*$')) or 0
+    local body = text:gsub('\n%d%d%d%s*$', '')
+    opts.callback({
+      status = status_code,
+      body = body,
+      headers = {},
+      error = status_code == 0 and 'Failed to connect' or nil,
+    })
+  end)
+end
+
+-- hooks.on_start(job_id) runs once the job exists. hooks.on_exit(job_id) runs
+-- before the response is delivered. The thread scan uses this to own the
+-- single shared job. A detached caller leaves both unset.
+local function spawn_curl(opts, hooks)
+  hooks = hooks or {}
   local cmd, config_body = curl_command(opts)
   local chunks = {}
   local settled = false
@@ -118,33 +149,10 @@ function M.curl_async(opts)
         return
       end
       settled = true
-      if async_job == job_id then
-        async_job = nil
+      if hooks.on_exit then
+        hooks.on_exit(job_id)
       end
-      -- Schedule so the last stdout chunk is already in `chunks`. jobstart
-      -- keeps a trailing empty field when the stream ends in a newline; the
-      -- status code is the last non-empty line, not that field.
-      vim.schedule(function()
-        if not opts.callback then
-          return
-        end
-        if code ~= 0 then
-          opts.callback({
-            status = 0,
-            error = 'curl failed with exit code: ' .. code,
-          })
-          return
-        end
-        local text = table.concat(chunks, '\n'):gsub('%s+$', '')
-        local status_code = tonumber(text:match('\n(%d%d%d)%s*$') or text:match('^(%d%d%d)%s*$')) or 0
-        local body = text:gsub('\n%d%d%d%s*$', '')
-        opts.callback({
-          status = status_code,
-          body = body,
-          headers = {},
-          error = status_code == 0 and 'Failed to connect' or nil,
-        })
-      end)
+      finish_async_response(chunks, code, opts)
     end,
   })
   if type(job_id) ~= 'number' or job_id <= 0 then
@@ -154,13 +162,35 @@ function M.curl_async(opts)
         error = 'curl failed to start',
       })
     end
-    return
+    return nil
   end
-  async_job = job_id
+  if hooks.on_start then
+    hooks.on_start(job_id)
+  end
   if config_body then
     vim.fn.chansend(job_id, config_body)
     vim.fn.chanclose(job_id, 'stdin')
   end
+  return job_id
+end
+
+function M.curl_async(opts)
+  return spawn_curl(opts, {
+    on_start = function(job_id)
+      async_job = job_id
+    end,
+    on_exit = function(job_id)
+      if async_job == job_id then
+        async_job = nil
+      end
+    end,
+  })
+end
+
+-- A second background curl. It does not take the thread scan's job, so a
+-- preview can load while that scan is still walking channels.
+function M.curl_detached(opts)
+  return spawn_curl(opts)
 end
 
 -- POST raw bytes to an https URL. The body stays on curl stdin. This request

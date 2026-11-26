@@ -103,8 +103,13 @@ function M.api_request(method, params, callback, options)
     return
   end
 
-  local transport = (options and options.async) and utils.curl_async or utils.curl
-  transport({
+  local transport = utils.curl
+  if options and options.detached then
+    transport = utils.curl_detached
+  elseif options and options.async then
+    transport = utils.curl_async
+  end
+  return transport({
     url = 'https://slack.com/api/' .. method,
     method = 'POST',
     headers = {

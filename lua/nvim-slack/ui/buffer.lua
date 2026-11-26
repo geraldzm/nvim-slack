@@ -903,6 +903,19 @@ local function append_message(lines, marks, msg, users, opts)
   return body_start, body_end, table.concat(shown, '\n'), files
 end
 
+-- Chat-shaped lines for a telescope preview. Marks are { row, start, end, group }.
+function M.transcript_lines(messages)
+  local lines = {}
+  local marks = {}
+  local users = require('nvim-slack.api.users')
+  for _, msg in ipairs(messages or {}) do
+    if type(msg) == 'table' then
+      append_message(lines, marks, msg, users, {})
+    end
+  end
+  return lines, marks
+end
+
 -- Line number in the channel buffer -> index into state.channels.
 -- The window cursor is the selection. There is no separate pointer.
 local channel_lines = {}

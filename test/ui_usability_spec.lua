@@ -123,7 +123,16 @@ elif "users.list" in text_argv:
 elif "files.info" in text_argv:
     body = '{"ok":true,"file":{"id":"F_ONLY","name":"alone.zip","size":5,"mode":"hosted","is_external":false,"url_private_download":"https://files.slack.com/files-pri/T1-F_ONLY/download/alone.zip"}}'
 elif "conversations.replies" in text_argv and "C_UNREAD" in text_argv:
-    body = '{"ok":true,"messages":[{"type":"message","user":"U_SELF","text":"the lab notes are in the bundle","ts":"1700000000.000100","thread_ts":"1700000000.000100","reply_count":2,"latest_reply":"1700000005.000100","subscribed":true,"last_read":"1700000001.000100","unread_count":2}]}'
+    if slack_form("cursor") == "lab-tail":
+        body = json.dumps({"ok": True, "has_more": False, "messages": [
+            {"type": "message", "user": "U_ZED", "text": "early lab note", "ts": "1700000003.000100", "thread_ts": "1700000000.000100"},
+            {"type": "message", "subtype": "channel_join", "user": "U_ZED", "text": "joined the lab thread", "ts": "1700000004.000100", "thread_ts": "1700000000.000100"},
+            {"type": "message", "user": "U_QUINN", "text": "latest lab reply", "ts": "1700000005.000100", "thread_ts": "1700000000.000100"},
+        ]})
+    else:
+        body = json.dumps({"ok": True, "has_more": True, "response_metadata": {"next_cursor": "lab-tail"}, "messages": [
+            {"type": "message", "user": "U_SELF", "text": "the lab notes are in the bundle", "ts": "1700000000.000100", "thread_ts": "1700000000.000100", "reply_count": 2, "latest_reply": "1700000005.000100", "subscribed": True, "last_read": "1700000001.000100", "unread_count": 2},
+        ]})
 elif "conversations.history" in text_argv and "C_UNREAD" in text_argv:
     body = '{"ok":true,"messages":[{"type":"message","user":"U_SELF","text":"the lab notes are in the bundle","ts":"1700000000.000100","thread_ts":"1700000000.000100","reply_count":2,"latest_reply":"1700000005.000100"}]}'
 elif "conversations.replies" in text_argv and "C_OLDER" in text_argv:
@@ -2442,6 +2451,23 @@ end
 
 return sorters
 ]])
+  write_mod('lua/telescope/previewers.lua', [[
+local previewers = {}
+
+function previewers.new_buffer_previewer(opts)
+  opts = opts or {}
+  return {
+    kind = 'buffer',
+    title = opts.title,
+    dyn_title = opts.dyn_title,
+    define_preview = opts.define_preview,
+    get_buffer_by_name = opts.get_buffer_by_name,
+    teardown = opts.teardown,
+  }
+end
+
+return previewers
+]])
   write_mod('lua/telescope/actions/init.lua', [[
 local actions = {}
 
@@ -2604,8 +2630,15 @@ return M
       fail('T did not open the newest threads: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), ' | '))
     end
     local picker = pickers_mod.last
-    if picker.opts.previewer ~= false then
-      fail('the thread dialog added a preview')
+    local thread_preview = picker.opts.previewer
+    if type(thread_preview) ~= 'table' or type(thread_preview.define_preview) ~= 'function' then
+      fail('the thread dialog has no preview')
+    end
+    if thread_preview.title ~= 'Thread' then
+      fail('the thread preview is not labeled')
+    end
+    if picker.opts.layout_strategy ~= 'horizontal' or not picker.opts.layout_config or not picker.opts.layout_config.horizontal or picker.opts.layout_config.horizontal.mirror ~= false then
+      fail('the thread dialog does not keep the preview on the right')
     end
     if not picker.opts.sorter or picker.opts.sorter.name ~= 'empty' then
       fail('the thread dialog uses a fuzzy sorter')
@@ -2811,6 +2844,34 @@ return M
     local both_rows = both and both.updated_finder and both.updated_finder.results or {}
     if #both_rows ~= 2 or not tostring(both_rows[1].display):find('#alpha', 1, true) then
       fail('clearing the prompt did not restore newest first')
+    end
+
+    local preview = picker.opts.previewer
+    local preview_buf = vim.api.nvim_create_buf(false, true)
+    local preview_seen = call_set()
+    preview.define_preview({ state = { bufnr = preview_buf } }, both_rows[1])
+    if not vim.wait(20000, function()
+      local text = table.concat(vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false), '\n')
+      local parent_at = text:find('the lab notes are in the bundle', 1, true)
+      local early_at = text:find('early lab note', 1, true)
+      local last_at = text:find('latest lab reply', 1, true)
+      return parent_at and early_at and last_at and parent_at < early_at and early_at < last_at
+        and not text:find('joined the lab thread', 1, true)
+    end, 20) then
+      fail('the thread preview did not show the latest messages: ' .. table.concat(vim.api.nvim_buf_get_lines(preview_buf, 0, -1, false), ' | '))
+    end
+    local preview_calls = new_calls(preview_seen)
+    local followed = false
+    for _, body in ipairs(preview_calls) do
+      if body:find('conversations.replies', 1, true) and body:find('cursor=lab-tail', 1, true) then
+        followed = true
+      end
+    end
+    if not followed then
+      fail('the thread preview did not ask for the later replies')
+    end
+    if table.concat(chat_lines(), '\n') ~= stayed or state.view_mode ~= 'channel' then
+      fail('the thread preview replaced the chat: ' .. tostring(state.view_mode) .. ' ' .. table.concat(chat_lines(), '\n'))
     end
 
     action_state.set_selected_entry(both_rows[1])
@@ -3430,6 +3491,7 @@ return M
     'telescope.sorters',
     'telescope.actions',
     'telescope.actions.state',
+    'telescope.previewers',
   }) do
     package.loaded[name] = nil
   end

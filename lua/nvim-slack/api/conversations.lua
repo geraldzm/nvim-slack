@@ -150,4 +150,33 @@ function M.replies(channel_id, thread_ts, callback, options)
   end, { async = options.async })
 end
 
+-- One page of a thread, oldest first. The third callback argument is
+-- { has_more, cursor }. detached keeps this off the thread scan's curl.
+function M.replies_page(channel_id, thread_ts, callback, options)
+  options = options or {}
+  return api.api_request('conversations.replies', {
+    channel = channel_id,
+    ts = thread_ts,
+    limit = options.limit or 100,
+    cursor = options.cursor,
+    oldest = options.oldest,
+    latest = options.latest,
+    inclusive = options.inclusive and 'true' or nil,
+  }, function(data, error)
+    if error then
+      callback(nil, error)
+      return
+    end
+    local meta = type(data.response_metadata) == 'table' and data.response_metadata or {}
+    local cursor = meta.next_cursor
+    if type(cursor) ~= 'string' or cursor == '' then
+      cursor = nil
+    end
+    callback(data.messages or {}, nil, {
+      has_more = data.has_more == true,
+      cursor = cursor,
+    })
+  end, { detached = true })
+end
+
 return M
