@@ -12,8 +12,10 @@ function M.setup(cfg)
   state.config = cfg
 end
 
--- Connect to Slack (using Web API for user tokens)
-function M.connect(token, callback)
+-- Connect to Slack (using Web API for user tokens).
+-- opts.label is the name from the token file. It is kept only after auth.test
+-- succeeds, so a failed switch does not replace the workspace on screen.
+function M.connect(token, callback, opts)
   -- Verify token by making a test API call
   utils.curl({
     url = 'https://slack.com/api/auth.test',
@@ -54,6 +56,11 @@ function M.connect(token, callback)
       -- Keep the token that just authenticated. setup().token stays nil when
       -- the token comes from SLACK_APP_TOKEN or ~/.config/nvim/slack-token.
       state.token = token
+      local label = opts and opts.label
+      if type(label) ~= 'string' or label == '' then
+        label = nil
+      end
+      state.workspace_label = label
 
       -- Mark as connected (we'll use polling for updates)
       state.connected = true
@@ -66,6 +73,7 @@ end
 function M.disconnect()
   state.connected = false
   state.token = nil
+  state.workspace_label = nil
   state.user_id = nil
   state.team_id = nil
 end
@@ -89,7 +97,7 @@ function M.api_request(method, params, callback, options)
   end
   local data = table.concat(form_data, '&')
 
-  local token = state.token or require('nvim-slack.config').get_token()
+  local token = M.get_token()
   if not token or token == '' then
     callback(nil, 'No Slack token configured')
     return
@@ -136,6 +144,14 @@ function M.is_connected()
   return state.connected
 end
 
+-- Bearer for the workspace that auth.test last accepted.
+function M.get_token()
+  if state.token and state.token ~= '' then
+    return state.token
+  end
+  return require('nvim-slack.config').get_token()
+end
+
 -- Get user info
 function M.get_user_info()
   return {
@@ -143,6 +159,7 @@ function M.get_user_info()
     team_id = state.team_id,
     user = state.user,
     team = state.team,
+    workspace_label = state.workspace_label,
   }
 end
 

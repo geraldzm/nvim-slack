@@ -32,7 +32,8 @@ function M.connect(on_done)
     return
   end
 
-  local token = config.get_token()
+  local first = config.get_workspaces()[1]
+  local token = first and first.token or nil
 
   if not token then
     vim.notify('No Slack token configured. Please set token in setup() or use :SlackAuth', vim.log.levels.ERROR)
@@ -52,7 +53,7 @@ function M.connect(on_done)
     if on_done then
       on_done(success, error)
     end
-  end)
+  end, { label = first and first.label or nil })
 end
 
 -- Disconnect from Slack

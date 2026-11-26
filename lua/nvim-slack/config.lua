@@ -83,28 +83,72 @@ function M.get_value(path)
   return value
 end
 
--- Get token (with environment variable fallback)
-function M.get_token()
-  if config.token then
-    return config.token
+-- One workspace per line: an xoxp- token, then an optional label.
+-- Blank lines and # comments are skipped. The first token starts Slack.
+local function parse_workspace_line(line)
+  local text = vim.trim(line or '')
+  if text == '' or text:sub(1, 1) == '#' then
+    return nil
   end
-
-  -- Try environment variable
-  local env_token = os.getenv('SLACK_APP_TOKEN')
-  if env_token then
-    return env_token
+  local token, label = text:match('^(xoxp%-%S+)%s*(.*)$')
+  if not token then
+    return nil
   end
+  label = vim.trim(label or '')
+  if label == '' then
+    label = nil
+  end
+  return { token = token, label = label }
+end
 
-  -- Try to read from secure file
-  local token_file = vim.fn.expand('~/.config/nvim/slack-token')
-  if vim.fn.filereadable(token_file) == 1 then
-    local lines = vim.fn.readfile(token_file)
-    if #lines > 0 then
-      return vim.trim(lines[1])
+local function token_file_path()
+  if type(config.token_file) == 'string' and config.token_file ~= '' then
+    return vim.fn.expand(config.token_file)
+  end
+  local env_path = os.getenv('NVIM_SLACK_TOKEN_FILE')
+  if type(env_path) == 'string' and env_path ~= '' then
+    return vim.fn.expand(env_path)
+  end
+  return vim.fn.expand('~/.config/nvim/slack-token')
+end
+
+local function workspaces_from_file()
+  local path = token_file_path()
+  if vim.fn.filereadable(path) ~= 1 then
+    return {}
+  end
+  local workspaces = {}
+  for _, line in ipairs(vim.fn.readfile(path)) do
+    local workspace = parse_workspace_line(line)
+    if workspace then
+      workspaces[#workspaces + 1] = workspace
     end
   end
+  return workspaces
+end
 
-  return nil
+-- Configured workspaces. setup({ token }) and SLACK_APP_TOKEN are each one
+-- workspace and are used instead of the token file.
+function M.get_workspaces()
+  if config.token then
+    return { { token = config.token, label = nil } }
+  end
+
+  local env_token = os.getenv('SLACK_APP_TOKEN')
+  if env_token then
+    return { { token = env_token, label = nil } }
+  end
+
+  return workspaces_from_file()
+end
+
+-- Token Slack connects with at startup: the first configured workspace.
+function M.get_token()
+  local first = M.get_workspaces()[1]
+  if not first then
+    return nil
+  end
+  return first.token
 end
 
 -- Update configuration value

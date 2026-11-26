@@ -110,6 +110,12 @@ body = '{"ok":true,"user_id":"U_SELF","user":"self","team_id":"T1","team":"Team"
 fixed = thread_fixture_body()
 if fixed is not None:
     body = fixed
+elif "auth.test" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
+    body = '{"ok":true,"user_id":"U_BETA","user":"beta","team_id":"T_BETA","team":"Beta Team"}'
+elif "auth.test" in text_argv and "xoxp-dummy-workspace-broken" in text_stdin:
+    body = '{"ok":false,"error":"invalid_auth"}'
+elif "conversations.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
+    body = '{"ok":true,"channels":[{"id":"C_BETAWS","name":"beta-room"}]}'
 elif "users.list" in text_argv:
     body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
 elif "files.info" in text_argv:
@@ -232,6 +238,8 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_SCROLL
     for i in range(40, 0, -1):
         msgs.append({"type": "message", "user": "U_ZED", "text": "scroll line %d" % i, "ts": "%d.000" % i})
     body = json.dumps({"ok": True, "has_more": False, "messages": msgs})
+elif "conversations.history" in text_argv and slack_form("channel") == "C_BETAWS":
+    body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_BETA","text":"beta workspace chat","ts":"31.000"}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -2124,6 +2132,70 @@ end)()
   if state.thread_scanning then
     fail('T without telescope started a thread scan')
   end
+
+  if not mapped(state.messages_buf, 'n', 'W') then
+    fail('W on the message pane does not open workspaces')
+  end
+  if mapped(state.messages_buf, 'i', 'W') then
+    fail('W is mapped while typing in the chat')
+  end
+  if not mapped(state.channels_buf, 'n', 'W') then
+    fail('W on the channel list does not open workspaces')
+  end
+  if mapped(state.channels_buf, 'i', 'W') then
+    fail('W is mapped while typing in the channel list')
+  end
+  if mapped(state.input_buf, 'n', 'W') or mapped(state.input_buf, 'i', 'W') then
+    fail('W is mapped in the composer')
+  end
+  local other_w = vim.api.nvim_create_buf(false, true)
+  local foreign_w = mapped(other_w, 'n', 'W')
+  vim.api.nvim_buf_delete(other_w, { force = true })
+  if foreign_w then
+    fail('W is mapped on an ordinary buffer')
+  end
+
+  local workspace_before = table.concat(chat_lines(), '\n')
+  local channels_before = channel_text()
+  local token_before = require('nvim-slack.api').get_token()
+  local workspace_seen = call_set()
+  local workspace_notices = {}
+  vim.notify = function(msg, level)
+    workspace_notices[#workspace_notices + 1] = tostring(msg)
+    return real_notify(msg, level)
+  end
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_feedkeys('W', 'x', false)
+  vim.wait(1000, function()
+    return #workspace_notices > 0
+  end, 20)
+  vim.notify = real_notify
+  local workspace_said = false
+  for _, msg in ipairs(workspace_notices) do
+    if msg:find('Telescope', 1, true) and msg:find('required', 1, true) then
+      workspace_said = true
+    end
+  end
+  if not workspace_said then
+    fail('W without telescope did not say it is required: ' .. table.concat(workspace_notices, ' | '))
+  end
+  if state.view_mode ~= 'channel' then
+    fail('W without telescope replaced the chat: ' .. tostring(state.view_mode))
+  end
+  if table.concat(chat_lines(), '\n') ~= workspace_before then
+    fail('W without telescope changed the chat: ' .. table.concat(chat_lines(), '\n'))
+  end
+  if channel_text() ~= channels_before then
+    fail('W without telescope changed the channel list')
+  end
+  if require('nvim-slack.api').get_token() ~= token_before then
+    fail('W without telescope switched the workspace')
+  end
+  for _, body in ipairs(new_calls(workspace_seen)) do
+    if body:find('auth.test', 1, true) or body:find('conversations.list', 1, true) then
+      fail('W without telescope still contacted slack')
+    end
+  end
   vim.api.nvim_set_current_win(state.messages_win)
 end)()
 
@@ -3001,6 +3073,265 @@ return M
   if not body_has(new_calls(back_seen), 'conversations.history', 'C_THREAD') then
     fail('n did not load the reply channel')
   end
+
+  ;(function()
+    local beta = 'xoxp-dummy-workspace-beta'
+    local broken = 'xoxp-dummy-workspace-broken'
+    local config = require('nvim-slack.config')
+    local api = require('nvim-slack.api')
+    local saved_env = vim.env.SLACK_APP_TOKEN
+    vim.env.SLACK_APP_TOKEN = nil
+    vim.env.NVIM_SLACK_TOKEN_FILE = nil
+
+    local one_path = scratch .. '/one-workspace-token'
+    vim.fn.writefile({ dummy }, one_path)
+    config.setup({ token_file = one_path })
+    local one = config.get_workspaces()
+    if config.get_token() ~= dummy or #one ~= 1 or one[1].token ~= dummy or one[1].label ~= nil then
+      fail('a single token line did not stay one workspace')
+    end
+    local one_ok = false
+    local one_err
+    api.connect(config.get_token(), function(ok, err)
+      one_ok = ok
+      one_err = err
+    end)
+    if not one_ok or api.get_token() ~= dummy then
+      fail('a single token did not connect: ' .. tostring(one_err))
+    end
+
+    local multi_path = scratch .. '/workspaces-token'
+    vim.fn.writefile({
+      '# comment',
+      dummy,
+      '',
+      beta .. ' Beta Lab',
+      broken,
+    }, multi_path)
+    config.setup({ token = dummy, token_file = multi_path })
+    local forced = config.get_workspaces()
+    if #forced ~= 1 or forced[1].token ~= dummy then
+      fail('setup token did not stay a single workspace')
+    end
+    vim.env.SLACK_APP_TOKEN = dummy
+    config.setup({ token_file = multi_path })
+    local from_env = config.get_workspaces()
+    if #from_env ~= 1 or from_env[1].token ~= dummy then
+      fail('SLACK_APP_TOKEN did not stay a single workspace')
+    end
+    vim.env.SLACK_APP_TOKEN = nil
+    config.setup({ token_file = multi_path })
+    local configured = config.get_workspaces()
+    if config.get_token() ~= dummy or #configured ~= 3 or configured[1].token ~= dummy then
+      fail('the token file did not keep the first workspace at startup')
+    end
+    if configured[2].token ~= beta or configured[2].label ~= 'Beta Lab' or configured[3].token ~= broken then
+      fail('the token file did not keep one workspace per line')
+    end
+
+    local function row_names(results)
+      local names = {}
+      for _, entry in ipairs(results or {}) do
+        names[#names + 1] = tostring(entry.display)
+      end
+      return names
+    end
+
+    local function press_w(win)
+      vim.api.nvim_set_current_win(win)
+      vim.cmd('stopinsert')
+      pickers.last = nil
+      vim.api.nvim_feedkeys('W', 'x', false)
+      if not vim.wait(2000, function()
+        local current = pickers.last
+        return current and current.opts and current.opts.prompt_title == 'Workspaces'
+      end, 20) then
+        fail('W did not open the workspace dialog')
+      end
+      return pickers.last
+    end
+
+    state.messages = {
+      { type = 'message', user = 'U_ZED', text = 'alpha workspace chat', ts = '12.500' },
+    }
+    state.current_channel = { id = 'C_ALPHA', name = 'alpha-room' }
+    state.channels = {
+      { id = 'C_ALPHA', name = 'alpha-room' },
+    }
+    state.loaded_channel_id = 'C_ALPHA'
+    state.fresh_history = { C_ALPHA = '12.500' }
+    state.view_mode = 'channel'
+    state.thread_parent = nil
+    state.thread_messages = {}
+    state.thread_ts = nil
+    state.thread_origin = nil
+    state.follow_bottom = true
+    ui.render_messages({ ignore_edits = true })
+    ui.render_channels()
+    local stayed = table.concat(chat_lines(), '\n')
+    local side_before = channel_text()
+    if not stayed:find('alpha workspace chat', 1, true) then
+      fail('workspace fixture did not render the open chat: ' .. stayed)
+    end
+    if not side_before:find('alpha-room', 1, true) then
+      fail('workspace fixture did not render the channel: ' .. side_before)
+    end
+
+    local token_now = api.get_token()
+    local picker = press_w(state.messages_win)
+    if table.concat(chat_lines(), '\n') ~= stayed then
+      fail('W replaced the open chat: ' .. table.concat(chat_lines(), '\n'))
+    end
+    if channel_text() ~= side_before then
+      fail('W replaced the channel list')
+    end
+    if api.get_token() ~= token_now then
+      fail('opening the workspace dialog switched the token')
+    end
+    if picker.opts.previewer ~= false then
+      fail('the workspace dialog added a preview')
+    end
+    if not picker.opts.sorter or picker.opts.sorter.name ~= 'empty' then
+      fail('the workspace dialog uses a fuzzy sorter')
+    end
+    if type(picker.opts.on_input_filter_cb) ~= 'function' then
+      fail('the workspace dialog has no prompt filter')
+    end
+    if type(actions.selected) ~= 'function' then
+      fail('enter on a workspace is not telescope select')
+    end
+    require('nvim-slack.ui.workspace_picker').dismiss()
+    if channel_text() ~= side_before or table.concat(chat_lines(), '\n') ~= stayed or api.get_token() ~= token_now then
+      fail('closing the workspace dialog without a choice switched workspaces')
+    end
+
+    picker = press_w(state.channels_win)
+    if table.concat(chat_lines(), '\n') ~= stayed or channel_text() ~= side_before then
+      fail('W on the channel list replaced the open chat')
+    end
+    local names = row_names(picker.opts.finder and picker.opts.finder.results)
+    local joined = table.concat(names, '\n')
+    if not vim.tbl_contains(names, 'Team') or not vim.tbl_contains(names, 'Beta Lab') then
+      fail('the workspace dialog did not list the configured workspaces: ' .. joined)
+    end
+    if not vim.tbl_contains(names, 'Workspace') then
+      fail('an unlabeled workspace with no team did not get a name: ' .. joined)
+    end
+    if joined:find('Gamma', 1, true) or joined:find('xoxp-', 1, true) then
+      fail('the workspace dialog showed a token or an unconfigured workspace: ' .. joined)
+    end
+    local kept = picker.opts.on_input_filter_cb('beta')
+    local kept_names = row_names(kept and kept.updated_finder and kept.updated_finder.results)
+    if #kept_names ~= 1 or kept_names[1] ~= 'Beta Lab' then
+      fail('the prompt did not keep the matching workspace: ' .. table.concat(kept_names, ' | '))
+    end
+    local dropped = picker.opts.on_input_filter_cb('zzzz-absent')
+    if #(dropped and dropped.updated_finder and dropped.updated_finder.results or {}) ~= 0 then
+      fail('the prompt kept a workspace that does not match')
+    end
+    local restored_filter = picker.opts.on_input_filter_cb('')
+    local restored_names = row_names(restored_filter and restored_filter.updated_finder and restored_filter.updated_finder.results)
+    if #restored_names ~= #names then
+      fail('clearing the prompt did not restore the workspaces')
+    end
+
+    local beta_entry
+    for _, entry in ipairs(kept and kept.updated_finder and kept.updated_finder.results or {}) do
+      if entry.display == 'Beta Lab' then
+        beta_entry = entry
+      end
+    end
+    if not beta_entry or not beta_entry.value or beta_entry.value.token ~= beta then
+      fail('enter could not select the matching workspace')
+    end
+    local seen = call_set()
+    action_state.set_selected_entry(beta_entry)
+    actions.selected(0)
+    local side = channel_text()
+    local chat = table.concat(chat_lines(), '\n')
+    if not side:find('beta-room', 1, true) or side:find('alpha-room', 1, true) then
+      fail('the channel list did not switch workspace: ' .. side)
+    end
+    local header = vim.api.nvim_buf_get_lines(state.channels_buf, 0, 1, false)[1] or ''
+    if not header:find('CHANNELS', 1, true) or not header:find('Beta Lab', 1, true) or header:find('xoxp-', 1, true) then
+      fail('the workspace name is not on the channel list: ' .. header)
+    end
+    if not chat:find('beta workspace chat', 1, true) or chat:find('alpha workspace chat', 1, true) or chat:find('billing channel root', 1, true) then
+      fail('the previous workspace chat stayed on screen: ' .. chat)
+    end
+    if state.view_mode ~= 'channel' or not state.current_channel or state.current_channel.id ~= 'C_BETAWS' then
+      fail('enter did not open the chosen workspace channel')
+    end
+    if api.get_token() ~= beta then
+      fail('enter did not authenticate as the chosen workspace')
+    end
+    local carried = false
+    for _, body in ipairs(new_calls(seen)) do
+      local argv = body:match('ARGV\n(.-)\nSTDIN') or ''
+      local stdin = body:match('\nSTDIN\n(.-)\nB64\n') or ''
+      if argv:find(beta, 1, true) then
+        fail('the switched bearer was on the curl command line')
+      end
+      if body:find('conversations.history', 1, true) and body:find('C_BETAWS', 1, true) then
+        if not stdin:find(beta, 1, true) then
+          fail('the next request did not use the chosen token')
+        end
+        carried = true
+      end
+    end
+    if not carried then
+      fail('switching workspaces did not load the new channel')
+    end
+
+    local beta_side = channel_text()
+    local beta_chat = table.concat(chat_lines(), '\n')
+    picker = press_w(state.messages_win)
+    if api.get_token() ~= beta or channel_text() ~= beta_side or table.concat(chat_lines(), '\n') ~= beta_chat then
+      fail('opening the workspace dialog again switched workspaces')
+    end
+    local broken_entry
+    for _, entry in ipairs(picker.opts.finder and picker.opts.finder.results or {}) do
+      if entry.display == 'Workspace' and type(entry.value) == 'table' and entry.value.token == broken then
+        broken_entry = entry
+      end
+    end
+    if not broken_entry then
+      fail('the workspace that cannot authenticate was not listed')
+    end
+    action_state.set_selected_entry(broken_entry)
+    actions.selected(0)
+    if channel_text() ~= beta_side or table.concat(chat_lines(), '\n') ~= beta_chat then
+      fail('a failed switch replaced the current workspace')
+    end
+    if api.get_token() ~= beta or not state.current_channel or state.current_channel.id ~= 'C_BETAWS' then
+      fail('a failed switch left the chosen workspace')
+    end
+
+    vim.env.NVIM_SLACK_TOKEN_FILE = nil
+    vim.env.SLACK_APP_TOKEN = saved_env or dummy
+    config.setup({})
+    local restored_ok = false
+    api.connect(dummy, function(ok)
+      restored_ok = ok
+    end)
+    if not restored_ok or api.get_token() ~= dummy then
+      fail('the dummy workspace was not restored')
+    end
+    state.channels = { { id = 'C_ALPHA', name = 'alpha' } }
+    state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+    state.view_mode = 'channel'
+    state.thread_parent = nil
+    state.thread_messages = {}
+    state.thread_ts = nil
+    state.thread_origin = nil
+    state.messages = { { type = 'message', user = 'U_ZED', text = 'hello', ts = '10.000' } }
+    state.loaded_channel_id = 'C_ALPHA'
+    state.fresh_history = { C_ALPHA = '10.000' }
+    state.follow_bottom = true
+    ui.render_channels()
+    ui.render_messages({ ignore_edits = true })
+    line('workspaces=true')
+  end)()
 
   local removed = call_set()
   vim.opt.runtimepath:remove(telescope_root)

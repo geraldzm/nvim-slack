@@ -2,8 +2,7 @@ local M = {}
 
 -- Debug command to test the connection
 function M.test_connection()
-  local config = require('nvim-slack.config')
-  local token = config.get_token()
+  local token = require('nvim-slack.api').get_token()
 
   if not token then
     vim.notify('No token found. Please configure token.', vim.log.levels.ERROR)

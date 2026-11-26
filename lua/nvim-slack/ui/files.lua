@@ -572,7 +572,7 @@ end
 local function begin_curl(job, url)
   job.status = 'running'
   paint()
-  local token = require('nvim-slack.config').get_token()
+  local token = require('nvim-slack.api').get_token()
   if not token or token == '' then
     settle(job, nil, 'No Slack token configured')
     return

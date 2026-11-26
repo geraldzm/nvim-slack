@@ -160,13 +160,14 @@ The direction is relative to the window you are in. From the chat, left moves to
 
 `<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat, and a thread reply opens that thread with the match on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. The search is a Slack request, so the user token needs the `search:read` scope. Without Telescope the key does not search.
 
-`<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the chats you opened. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
+`<Ctrl-o>` and `<Ctrl-i>` walk the chats you have opened. Older chats sit behind the one on screen, newer chats sit ahead of it, the same way Neovim's jump list walks places you have been. A count repeats the jump, so `3<Ctrl-o>` goes back three chats. Opening a different chat after you go back drops the chats that were ahead of you. These keys do not themselves add a chat. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the chats you opened. `W` opens a dialog of your workspaces and does not change the chat until you press Enter. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
 
 #### Channel List (left pane)
 | Key | Action |
 |-----|--------|
 | `<Enter>` or `l` | Open the channel on the cursor line |
 | `T` | Open the 20 newest threads in a Telescope dialog |
+| `W` | Switch Slack workspace from a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `r` | Refresh channel list |
@@ -183,6 +184,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `k` | Move up one line |
 | `G` | Jump to bottom (latest message) |
 | `T` | Open the 20 newest threads in a Telescope dialog |
+| `W` | Switch Slack workspace from a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `n` | Leave a thread and return to the channel |
@@ -208,12 +210,15 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 
 `T` opens a Telescope dialog of the 20 most recent threads you follow, newest first. The chat stays where it is. Type in the prompt to narrow those rows. A thread outside those 20 is left out and is not looked up. Each row is where the thread is and the start of the thread. A thread with new replies also shows how many are new. The rows come from the recent history of your channels and DMs. Those histories are read first, then the 20 newest are listed starting with the newest reply. Enter closes the dialog and opens that thread. Closing the dialog without a choice leaves the chat that was open. Without Telescope, `T` says Telescope is required and the chat stays. `n` leaves an open thread and returns to its channel. `r` or `:e` reloads the open chat or thread. `:e` does that from the channel list, the chat, and the composer. Slack on the web keeps its own unread mark until you open the thread there.
 
+`W` on the channel list or the chat opens a Telescope dialog of the Slack workspaces you configured. The chat stays on screen. Type in the prompt to narrow the names. Enter closes the dialog, authenticates as that workspace, and the channel list shows that workspace's channels. The previous workspace's chats are gone, and the channel list title shows the workspace name. Closing the dialog without a choice stays on the current workspace. A workspace that fails to authenticate leaves the current workspace on screen. Without Telescope, `W` says Telescope is required and does not switch. `W` is normal mode only. It is not set in the composer or on ordinary buffers.
+
 #### Thread View
 | Key | Action |
 |-----|--------|
 | `j`/`k` | Move down or up one line |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `T` | Open the 20 newest threads in a Telescope dialog |
+| `W` | Switch Slack workspace from a Telescope dialog |
 | `<Ctrl-o>` | Older chat |
 | `<Ctrl-i>` | Newer chat |
 | `n` | Go back to the channel |
@@ -267,7 +272,7 @@ You can provide your token in several ways:
 
 1. In the setup function (shown above)
 2. Environment variable: `export SLACK_APP_TOKEN=xoxp-...`
-3. File: `~/.config/nvim/slack-token` (first line should be the token)
+3. File: `~/.config/nvim/slack-token`, one workspace per line. Each line is an `xoxp-` token and then an optional name. The first token is the workspace Slack connects to when it starts. A file with one token still connects to that workspace. A blank line, or a line that starts with `#`, is skipped. The dialog shows the name on the line. A line with no name shows the team name from Slack. The token is not shown. `setup({ token })` and `SLACK_APP_TOKEN` each supply that one workspace and are used instead of the file.
 
 ## Health Check
 
@@ -285,6 +290,7 @@ This plugin is in early development. Current features:
 - ✅ Thread viewing and replying
 - ✅ Emoji reactions
 - ✅ Direct messages and group messages
+- ✅ Switch workspaces from a Telescope dialog (`W`)
 
 ## Credits
 

@@ -239,6 +239,11 @@ function M.setup_channel_buffer()
     -- the buffer. The chat itself stays where it is.
     vim.schedule(M.toggle_threads)
   end, opts)
+  vim.keymap.set('n', 'W', function()
+    vim.schedule(function()
+      require('nvim-slack.ui.workspace_picker').open()
+    end)
+  end, opts)
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   map_chat_jumps(buf)
   map_message_search(buf)
@@ -310,6 +315,11 @@ function M.setup_message_buffer()
   vim.keymap.set('n', 'q', function() M.close() end, opts)
   vim.keymap.set('n', 'T', function()
     vim.schedule(M.toggle_threads)
+  end, opts)
+  vim.keymap.set('n', 'W', function()
+    vim.schedule(function()
+      require('nvim-slack.ui.workspace_picker').open()
+    end)
   end, opts)
   vim.keymap.set('n', 't', function()
     if state.view_mode ~= 'threads' then
@@ -931,7 +941,16 @@ function M.render_channels()
   channel_lines = {}
   local users = require('nvim-slack.api.users')
 
-  table.insert(lines, ' CHANNELS')
+  local info = require('nvim-slack.api').get_user_info()
+  local workspace_name = info.workspace_label
+  if type(workspace_name) ~= 'string' or workspace_name == '' then
+    workspace_name = info.team
+  end
+  local title = ' CHANNELS'
+  if type(workspace_name) == 'string' and workspace_name ~= '' then
+    title = title .. '  ' .. workspace_name
+  end
+  table.insert(lines, title)
   mark(marks, #lines, 0, #lines[#lines], 'SlackTitle')
   table.insert(lines, ' ' .. string.rep('─', 28))
   mark(marks, #lines, 0, #lines[#lines], 'SlackRule')
@@ -2530,6 +2549,71 @@ function M.scan_threads(opts)
 end
 
 local threads_return_view
+
+-- Drop the previous workspace only after the new token authenticates.
+-- A failed auth.test leaves the channels and the chat that are already open.
+function M.switch_workspace(workspace)
+  if type(workspace) ~= 'table' or type(workspace.token) ~= 'string' or workspace.token == '' then
+    return
+  end
+  local label = workspace.label
+  if type(label) ~= 'string' or label == '' then
+    label = nil
+  end
+  require('nvim-slack.api').connect(workspace.token, function(success, err)
+    if not success then
+      vim.notify('Failed to switch workspace: ' .. (err or 'Unknown error'), vim.log.levels.ERROR)
+      return
+    end
+
+    M.stop_thread_scan()
+    require('nvim-slack.ui.threads').reset()
+    require('nvim-slack.api.users').clear_cache()
+    thread_scanned_at = {}
+    chat_jumps = {}
+    chat_jump_at = 0
+    chat_jump_restore = false
+    threads_return_view = nil
+
+    state.channels = {}
+    state.current_channel = nil
+    state.messages = {}
+    state.message_timestamps = {}
+    state.message_records = {}
+    state.thread_messages = {}
+    state.thread_parent = nil
+    state.thread_ts = nil
+    state.is_thread_reply = false
+    state.selected_message = nil
+    state.channel_cursor = 1
+    state.message_cursor = 1
+    state.mode = 'normal'
+    state.view_mode = 'channel'
+    state.thread_origin = nil
+    state.fresh_history = {}
+    state.fresh_thread = {}
+    state.buffer_view = nil
+    state.buffer_channel_id = nil
+    state.buffer_thread_key = nil
+    state.loaded_channel_id = nil
+    state.follow_bottom = true
+    state.edit_lock = nil
+    state.good_lines = nil
+    state.mark_thread_on_load = false
+    state.last_message_count = 0
+    state.thread_list_signature = nil
+    state.threads_from_channel = nil
+
+    if state.messages_buf and vim.api.nvim_buf_is_valid(state.messages_buf) then
+      vim.api.nvim_set_option_value('modifiable', true, { buf = state.messages_buf })
+      vim.api.nvim_buf_set_lines(state.messages_buf, 0, -1, false, { '' })
+      vim.api.nvim_set_option_value('modifiable', false, { buf = state.messages_buf })
+    end
+    M.update_location_bar()
+    M.render_channels()
+    M.refresh_channels()
+  end, { label = label })
+end
 
 function M.toggle_threads()
   M.open_threads()
