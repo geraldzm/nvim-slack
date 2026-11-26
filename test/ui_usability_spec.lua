@@ -848,7 +848,8 @@ line('links_are_urls=true')
   if not early or not hit or not later or early > hit or hit > later then
     fail('a thread link left older replies under the newest message')
   end
-  ui.jump_chat(-1)
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-o>', true, false, true), 'x', false)
   local returned = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
   if state.view_mode ~= 'channel' or not state.current_channel or state.current_channel.id ~= 'C_ALPHA' or not returned:find(thread_link, 1, true) then
     fail('ctrl-o after a link did not return to the chat: ' .. tostring(state.view_mode) .. ' ' .. returned)
@@ -856,7 +857,8 @@ line('links_are_urls=true')
   if not state.selected_message or tostring(state.selected_message.ts) ~= '12.000' then
     fail('ctrl-o after a link did not return to that message: ' .. tostring(state.selected_message and state.selected_message.ts))
   end
-  ui.jump_chat(1)
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-i>', true, false, true), 'x', false)
   if not vim.wait(20000, function()
     local text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
     return state.view_mode == 'thread'
@@ -2450,13 +2452,11 @@ local function jump_key(key, mode, win)
 end
 for _, win in ipairs({ state.messages_win, state.channels_win, state.input_win }) do
   for _, key in ipairs({ '<C-o>', '<C-i>' }) do
-    local map = jump_key(key, 'n', win)
-    if map.buffer ~= 1 then
-      fail(key .. ' does not walk chats')
-    end
-    local insert_map = jump_key(key, 'i', win)
-    if insert_map.buffer == 1 then
-      fail(key .. ' is mapped while typing')
+    for _, mode in ipairs({ 'n', 'i' }) do
+      local map = jump_key(key, mode, win)
+      if map.buffer == 1 then
+        fail(key .. ' is mapped in ' .. mode .. ' mode')
+      end
     end
   end
 end
@@ -2483,12 +2483,17 @@ end
 open_named(1)
 open_named(2)
 open_named(2)
-ui.jump_chat(-1)
+press('<C-o>')
 if chat_id() ~= 'C_ONE' or state.view_mode ~= 'channel' then
   fail('opening the same chat twice added a jump: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
 end
 open_named(2)
+state.mark_thread_on_load = state.messages_buf
 ui.open_threads()
+if state.messages_buf ~= state.mark_thread_on_load or vim.api.nvim_win_get_buf(state.messages_win) ~= state.mark_thread_on_load then
+  fail('the threads dialog replaced the chat buffer')
+end
+state.mark_thread_on_load = false
 press('<C-o>')
 wait_until(function()
   return chat_id() == 'C_ONE' and state.view_mode == 'channel'
@@ -2500,7 +2505,7 @@ press('<C-o>')
 wait_until(function()
   return chat_id() == 'C_TWO' and state.view_mode == 'channel'
 end, 'ctrl-o did not return to the previous chat: ' .. chat_id())
-ui.jump_chat(-1)
+press('<C-o>')
 if chat_id() ~= 'C_ONE' then
   fail('a second older jump did not reach the first chat: ' .. chat_id())
 end
@@ -2509,14 +2514,19 @@ wait_until(function()
   return chat_id() == 'C_TWO' and state.view_mode == 'channel'
 end, 'ctrl-i did not move to the newer chat: ' .. chat_id())
 open_named(4)
-ui.jump_chat(1)
+press('<C-i>')
 if chat_id() ~= 'C_FOUR' or state.view_mode ~= 'channel' then
   fail('opening a chat kept a discarded newer chat: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
 end
+-- A count walks that many buffer changes. These three opens are in a row,
+-- so two steps back is the first of them.
+open_named(1)
+open_named(2)
+open_named(3)
 press('2<C-o>')
-wait_until(function()
-  return chat_id() == 'C_ONE' and state.view_mode == 'channel'
-end, 'a count did not walk back through chats: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+if chat_id() ~= 'C_ONE' or state.view_mode ~= 'channel' then
+  fail('a count did not walk back through chats: ' .. chat_id() .. ' ' .. tostring(state.view_mode))
+end
 
 open_named(1)
 state.selected_message = { type = 'message', user = 'U_ZED', text = 'hello', ts = '10.000' }
@@ -2524,11 +2534,11 @@ ui.open_thread()
 if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
   fail('thread did not open for the jump list: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
-ui.jump_chat(-1)
+press('<C-o>')
 if state.view_mode ~= 'channel' or chat_id() ~= 'C_ONE' then
   fail('ctrl-o from a thread did not return to its chat: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
-ui.jump_chat(1)
+press('<C-i>')
 if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
   fail('ctrl-i did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
@@ -2536,9 +2546,9 @@ ui.go_back()
 if state.view_mode ~= 'channel' or chat_id() ~= 'C_ONE' then
   fail('n did not leave the thread for its chat: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
-ui.jump_chat(1)
+press('<C-o>')
 if state.view_mode ~= 'thread' or chat_id() ~= 'C_ONE' then
-  fail('ctrl-i after n did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
+  fail('ctrl-o after n did not return to the thread: ' .. tostring(state.view_mode) .. ' ' .. chat_id())
 end
 
 ;(function()
@@ -2552,7 +2562,8 @@ end
     return row_text(cursor_row())
   end
   local function place_log(tag)
-    line(tag .. '=' .. chat_id() .. ' row=' .. cursor_row() .. ' | ' .. cursor_line())
+    local rel = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(state.messages_buf), ':.')
+    line(tag .. '=' .. chat_id() .. ' buf=' .. rel .. ' row=' .. cursor_row() .. ' | ' .. cursor_line())
   end
   local function put_cursor(row)
     vim.api.nvim_set_current_win(state.messages_win)
@@ -2579,6 +2590,7 @@ end
   if chat_id() ~= 'C_PLACES' or #(state.messages or {}) < 2 then
     fail('the place chat did not load more than one message: ' .. tostring(#(state.messages or {})))
   end
+  line('place_buf_first=' .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(state.messages_buf), ':.'))
   local count = vim.api.nvim_buf_line_count(state.messages_buf)
   local later_row = nil
   for row = count, 2, -1 do
@@ -2606,6 +2618,7 @@ end
   if chat_id() ~= 'C_OTHER' then
     fail('opening another chat did not leave the place chat: ' .. chat_id())
   end
+  line('place_buf_second=' .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(state.messages_buf), ':.'))
   press('<C-o>')
   expect_place(function()
     return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_row() == 1 and cursor_line() == top_text
@@ -2640,11 +2653,13 @@ end
 
   open_named(1)
   count = vim.api.nvim_buf_line_count(state.messages_buf)
+  -- gg above already recorded row 1 and later_row. j must start somewhere else,
+  -- or the next older jump is that line and looks like j recorded it.
   local before_row = nil
-  for row = 1, count - 1 do
+  for row = 2, count - 1 do
     local here = row_text(row)
     local below = row_text(row + 1)
-    if here ~= '' and below ~= '' and here ~= below then
+    if row ~= later_row and here ~= '' and below ~= '' and here ~= below then
       before_row = row
       break
     end
@@ -2674,15 +2689,114 @@ end
   place_log('j_back')
   press('<C-o>')
   vim.wait(2000, function()
-    return chat_id() ~= 'C_PLACES'
+    return not (chat_id() == 'C_PLACES' and cursor_row() == before_row and cursor_line() == before_text)
   end, 20)
-  if chat_id() == 'C_PLACES' then
+  if chat_id() == 'C_PLACES' and cursor_row() == before_row and cursor_line() == before_text then
     fail('j left an extra older place: row ' .. cursor_row() .. ' ' .. cursor_line())
   end
   place_log('j_no_extra')
   line('j_skipped=' .. before_text)
 end)()
 
+;(function()
+  local function rel_name(buf)
+    return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buf), ':.')
+  end
+  local function mark_current()
+    vim.api.nvim_set_current_win(state.messages_win)
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    return {
+      value = rel_name(vim.api.nvim_get_current_buf()),
+      context = { row = cursor[1], col = cursor[2] },
+    }
+  end
+  local function harpoon_select(item)
+    local bufnr = vim.fn.bufnr('^' .. item.value .. '$')
+    local set_position = false
+    if bufnr == -1 then
+      set_position = true
+      bufnr = vim.fn.bufadd(item.value)
+    end
+    if not vim.api.nvim_buf_is_loaded(bufnr) then
+      vim.fn.bufload(bufnr)
+    end
+    vim.api.nvim_set_current_win(state.messages_win)
+    vim.api.nvim_set_current_buf(bufnr)
+    if set_position then
+      local count = vim.api.nvim_buf_line_count(bufnr)
+      local row = item.context.row
+      if row > count then
+        row = count
+      end
+      if row < 1 then
+        row = 1
+      end
+      vim.api.nvim_win_set_cursor(0, { row, item.context.col or 0 })
+    end
+    return bufnr
+  end
+
+  state.channels = {
+    { id = 'C_PLACES', name = 'places' },
+    { id = 'C_OTHER', name = 'other' },
+  }
+  open_named(1)
+  local places_text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  if not places_text:find('place alpha', 1, true) then
+    fail('the first chat did not paint its messages: ' .. places_text)
+  end
+  local marked_row
+  local lines = vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+  for i, text in ipairs(lines) do
+    if text:find('place gamma', 1, true) then
+      marked_row = i
+      break
+    end
+  end
+  if not marked_row then
+    fail('the first chat has no line to mark')
+  end
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_win_set_cursor(state.messages_win, { marked_row, 0 })
+  local marked_line = vim.api.nvim_buf_get_lines(state.messages_buf, marked_row - 1, marked_row, false)[1] or ''
+  local mark = mark_current()
+  if mark.context.row ~= marked_row or marked_line == '' then
+    fail('the mark did not record the cursor row')
+  end
+  line('place_mark=' .. mark.value .. ' row=' .. mark.context.row .. ' | ' .. marked_line)
+  open_named(2)
+  local second = rel_name(state.messages_buf)
+  if second == mark.value or not second:find('C_OTHER', 1, true) then
+    fail('the second chat did not get its own buffer: ' .. second)
+  end
+  local other_text = table.concat(vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false), '\n')
+  harpoon_select(mark)
+  local selected = rel_name(vim.api.nvim_get_current_buf())
+  local selected_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  if selected ~= mark.value or not selected_text:find('place alpha', 1, true) or selected_text == other_text then
+    fail('a loaded mark did not show the first chat: ' .. selected .. ' ' .. selected_text)
+  end
+  open_named(2)
+  local listed = vim.fn.bufnr('^' .. mark.value .. '$')
+  if listed == -1 then
+    fail('the first chat buffer was already gone')
+  end
+  vim.api.nvim_buf_delete(listed, { force = true })
+  if vim.fn.bufnr('^' .. mark.value .. '$') ~= -1 then
+    fail('wiping the chat left its buffer behind')
+  end
+  harpoon_select(mark)
+  local restored = vim.api.nvim_get_current_line()
+  if rel_name(vim.api.nvim_get_current_buf()) ~= mark.value or restored ~= marked_line then
+    fail('a wiped mark did not land on the marked line: ' .. restored)
+  end
+  local restored_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  if not restored_text:find('place alpha', 1, true) or restored_text:find('other room', 1, true) then
+    fail('a wiped mark showed the wrong chat: ' .. restored_text)
+  end
+end)()
+
+line('chat_places=true')
 line('chat_jumps=true')
 
 local threads = require('nvim-slack.ui.threads')

@@ -165,7 +165,7 @@ The direction is relative to the window you are in. From the chat, left moves to
 
 `<leader>fw` on the channel list, the chat, a thread, or the composer searches messages across chats with Telescope. Each match shows the chat and the message. Enter opens that chat on the matching message. Messages sent after it stay in the chat. A thread reply opens that thread on the reply, and the rest of the thread stays on screen. This is normal mode only, so typing in the composer is unchanged, and the key is not set on ordinary buffers. Slack search is used when the token allows it. Otherwise the key searches recent messages in the channels already listed. Without Telescope the key does not search.
 
-`<Ctrl-o>` and `<Ctrl-i>` walk places in a chat, the same way Neovim's jump list walks places in a file. A jump such as `gg` leaves that earlier spot in the same chat behind the line you landed on, and opening another chat leaves both spots behind. `<Ctrl-o>` goes back through them and `<Ctrl-i>` goes forward. A count repeats the jump, so `3<Ctrl-o>` goes back three places. Opening a different chat after you go back drops the places that were ahead of you. These keys do not themselves add a place. `j` and `k` move inside the chat and are not places of their own. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the places you already had. `W` opens a dialog of your workspaces and does not change the chat until you press Enter. When `n` returns from a thread to the chat you came from, `<Ctrl-i>` opens that thread again. In a terminal, `<Ctrl-i>` and Tab are the same key. The mapping is normal mode only, so Tab in the composer still completes.
+`<Ctrl-o>` and `<Ctrl-i>` are Neovim's jump list. Each channel and each thread is its own buffer, so a jump such as `gg` leaves that earlier line in the same chat behind the line you landed on, and opening another chat leaves both places behind. `<Ctrl-o>` goes back through them and `<Ctrl-i>` goes forward. A count repeats the jump, so `3<Ctrl-o>` goes back three places. Opening a different chat after you go back drops the places that were ahead of you. `j` and `k` move inside the chat and are not places of their own. `T` opens a dialog and does not change the chat, so `<Ctrl-o>` still walks the places you already had. `W` opens a dialog of your workspaces and does not change the chat until you press Enter. `n` leaves a thread for its channel, and `<Ctrl-o>` returns to that thread. These keys are not mapped by Slack. In a terminal `<Ctrl-i>` and Tab are the same key, and Tab in the composer still completes.
 
 #### Channel List (left pane)
 | Key | Action |
@@ -173,8 +173,6 @@ The direction is relative to the window you are in. From the chat, left moves to
 | `<Enter>` or `l` | Open the channel on the cursor line |
 | `T` | Open the 20 newest threads in a Telescope dialog |
 | `W` | Switch Slack workspace from a Telescope dialog |
-| `<Ctrl-o>` | Older place |
-| `<Ctrl-i>` | Newer place |
 | `r` | Refresh channel list |
 | `<leader>fw` | Search messages across chats with Telescope |
 | `:e` | Reload the open chat or thread |
@@ -190,8 +188,6 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `G` | Jump to bottom (latest message) |
 | `T` | Open the 20 newest threads in a Telescope dialog |
 | `W` | Switch Slack workspace from a Telescope dialog |
-| `<Ctrl-o>` | Older place |
-| `<Ctrl-i>` | Newer place |
 | `n` | Leave a thread and return to the channel |
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
@@ -224,8 +220,6 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `T` | Open the 20 newest threads in a Telescope dialog |
 | `W` | Switch Slack workspace from a Telescope dialog |
-| `<Ctrl-o>` | Older place |
-| `<Ctrl-i>` | Newer place |
 | `n` | Go back to the channel |
 | `t` | Reply to selected message in thread |
 | `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
@@ -242,8 +236,6 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `<Ctrl-v>` | Insert | Paste a clipboard image as `[Image #1]`. The next image is `[Image #2]`. Text pastes as text |
 | `<Enter>` | Normal | Send message |
 | `<leader>fw` | Normal | Search messages across chats with Telescope |
-| `<Ctrl-o>` | Normal | Older place |
-| `<Ctrl-i>` | Normal | Newer place |
 | `i` | Normal | Start typing |
 | `:e` | Normal | Reload the open chat or thread |
 | `<Esc>` | Insert | Stop typing |
