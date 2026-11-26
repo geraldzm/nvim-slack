@@ -834,10 +834,20 @@ local function apply_marks(buf, ns_name, marks)
   end
 end
 
--- The number column already separates the line number from the text. The
--- stamp starts there. Body, files, reactions, and the reply count sit two
--- spaces further in.
-local message_indent = '  '
+-- The number column already separates the line number from the text.
+-- header_indent spaces sit before the time. message_indent spaces sit before
+-- the body, a file, a reaction, and the reply count. Defaults are 0 and 2.
+local function indent_pads()
+  local header_n, body_n = require('nvim-slack.config').indents()
+  return string.rep(' ', header_n), string.rep(' ', body_n)
+end
+
+local function strip_indent(line, pad)
+  if pad ~= '' and line:sub(1, #pad) == pad then
+    return line:sub(#pad + 1)
+  end
+  return line
+end
 
 -- One message: colored time, name, body, mentions, reactions, and replies.
 local function append_message(lines, marks, msg, users, opts)
@@ -847,9 +857,11 @@ local function append_message(lines, marks, msg, users, opts)
   -- Slack timestamps carry a fraction of a second. The stamp is whole minutes.
   local timestamp = os.date(ui.date_format or '%d/%m/%y %H:%M', math.floor(seconds))
   local username = users.get_display_name(msg.user)
-  local prefix = ''
+  local header_pad, body_pad = indent_pads()
+  -- The bullet stays in the first column. Header spaces follow it.
+  local prefix = header_pad
   if opts.original then
-    prefix = '● '
+    prefix = '● ' .. header_pad
   end
   local time = '[' .. timestamp .. ']'
   local name = username .. ':'
@@ -883,12 +895,12 @@ local function append_message(lines, marks, msg, users, opts)
     for _, text in ipairs(text_lines) do
       local formatted, spans = display_text(text)
       table.insert(shown, formatted)
-      local body = message_indent .. formatted
+      local body = body_pad .. formatted
       table.insert(lines, body)
       if text ~= '' then
         local brow = #lines
-        mark(marks, brow, #message_indent, #body, 'SlackBody')
-        mark_mentions(marks, brow, body, #message_indent, spans)
+        mark(marks, brow, #body_pad, #body, 'SlackBody')
+        mark_mentions(marks, brow, body, #body_pad, spans)
       end
     end
     body_end = #lines
@@ -898,25 +910,25 @@ local function append_message(lines, marks, msg, users, opts)
   -- send the filename back to Slack.
   local files = require('nvim-slack.ui.files').list(msg)
   for _, file in ipairs(files) do
-    local row_text = message_indent .. file.line
+    local row_text = body_pad .. file.line
     table.insert(lines, row_text)
-    mark(marks, #lines, #message_indent, #row_text, 'SlackThread')
+    mark(marks, #lines, #body_pad, #row_text, 'SlackThread')
   end
 
   if msg.reactions and #msg.reactions > 0 then
     local emoji_helper = require('nvim-slack.emoji')
-    local reaction_line = message_indent
+    local reaction_line = body_pad
     for _, reaction in ipairs(msg.reactions) do
       reaction_line = reaction_line .. emoji_helper.format_reaction(reaction.name, reaction.count) .. ' '
     end
     table.insert(lines, reaction_line)
-    mark(marks, #lines, #message_indent, #reaction_line, 'SlackReaction')
+    mark(marks, #lines, #body_pad, #reaction_line, 'SlackReaction')
   end
 
   if opts.show_replies and msg.reply_count and msg.reply_count > 0 then
-    local reply = message_indent .. '💬 ' .. msg.reply_count .. ' replies'
+    local reply = body_pad .. '💬 ' .. msg.reply_count .. ' replies'
     table.insert(lines, reply)
-    mark(marks, #lines, #message_indent, #reply, 'SlackThread')
+    mark(marks, #lines, #body_pad, #reply, 'SlackThread')
   end
 
   table.insert(lines, '')
@@ -1557,12 +1569,10 @@ local function body_text(rec)
     return nil
   end
   local lines = vim.api.nvim_buf_get_lines(state.messages_buf, start_row, end_row, false)
+  local _, body_pad = indent_pads()
   local parts = {}
   for _, line in ipairs(lines) do
-    if line:sub(1, #message_indent) == message_indent then
-      line = line:sub(#message_indent + 1)
-    end
-    table.insert(parts, line)
+    table.insert(parts, strip_indent(line, body_pad))
   end
   return table.concat(parts, '\n')
 end
@@ -1791,10 +1801,11 @@ function M.begin_message_edit(how)
     local text = vim.api.nvim_buf_get_lines(buf, line - 1, line, false)[1] or ''
     vim.api.nvim_win_set_cursor(win, { line, math.min(col, #text) })
   end
+  local _, body_pad = indent_pads()
   if cur[1] < first or cur[1] > last then
-    place(first, #message_indent)
+    place(first, #body_pad)
   elseif how == 'I' then
-    place(cur[1], #message_indent)
+    place(cur[1], #body_pad)
   end
   if how == 'a' then
     vim.cmd('normal! a')
@@ -2253,9 +2264,8 @@ local function file_on_line(row)
     return nil
   end
   local text = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ''
-  if text:sub(1, #message_indent) == message_indent then
-    text = text:sub(#message_indent + 1)
-  end
+  local _, body_pad = indent_pads()
+  text = strip_indent(text, body_pad)
   for _, item in ipairs(rec.files or {}) do
     if text == item.line then
       return item

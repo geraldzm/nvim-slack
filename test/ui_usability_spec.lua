@@ -4786,6 +4786,121 @@ end)()
   line('send_scrolls=true')
 end)()
 
+;(function()
+  local ui_cfg = require('nvim-slack.config').get().ui
+  local saved_header = ui_cfg.header_indent
+  local saved_body = ui_cfg.message_indent
+  local reaction = require('nvim-slack.emoji').format_reaction('thumbsup', 2)
+  state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.messages = {
+    {
+      type = 'message',
+      user = 'U_ZED',
+      text = 'parent snippet here',
+      ts = '1.000',
+      reply_count = 3,
+      files = { { id = 'F_NOTES', name = 'notes.txt' } },
+      reactions = { { name = 'thumbsup', count = 2 } },
+    },
+  }
+  state.thread_messages = {
+    {
+      type = 'message',
+      user = 'U_ZED',
+      text = 'parent snippet here',
+      ts = '1.000',
+    },
+    { type = 'message', user = 'U_ZED', text = 'reply body', ts = '2.000' },
+  }
+  state.follow_bottom = false
+
+  local function rows()
+    return vim.api.nvim_buf_get_lines(state.messages_buf, 0, -1, false)
+  end
+  local function has_line(want)
+    for _, row in ipairs(rows()) do
+      if row == want then
+        return true
+      end
+    end
+    return false
+  end
+  local function paint_channel()
+    ui.render_messages({ ignore_edits = true })
+  end
+  local function paint_thread()
+    state.view_mode = 'thread'
+    state.thread_parent = { ts = '1.000', user = 'U_ZED', text = 'parent snippet here' }
+    ui.render_thread({ ignore_edits = true })
+  end
+
+  ui_cfg.header_indent = 0
+  ui_cfg.message_indent = 2
+  paint_channel()
+  local header = rows()[1] or ''
+  if header:sub(1, 1) ~= '[' then
+    fail('the time does not start at the first column: ' .. header)
+  end
+  if not has_line('  parent snippet here') then
+    fail('the message text is not indented two spaces')
+  end
+  if not has_line('  File: notes.txt') then
+    fail('the file line is not indented two spaces')
+  end
+  if not has_line('  ' .. reaction .. ' ') then
+    fail('the reaction line is not indented two spaces')
+  end
+  if not has_line('  💬 3 replies') then
+    fail('the reply count is not indented two spaces')
+  end
+  paint_thread()
+  header = rows()[1] or ''
+  if not header:find('^● %[') then
+    fail('the thread parent does not start with the bullet: ' .. header)
+  end
+
+  ui_cfg.header_indent = 3
+  ui_cfg.message_indent = 5
+  paint_channel()
+  header = rows()[1] or ''
+  if not header:find('^' .. string.rep(' ', 3) .. '%[') then
+    fail('header_indent did not add three spaces before the time: ' .. header)
+  end
+  if not has_line(string.rep(' ', 5) .. 'parent snippet here') then
+    fail('message_indent did not add five spaces before the text')
+  end
+  if not has_line(string.rep(' ', 5) .. 'File: notes.txt') then
+    fail('message_indent did not add five spaces before the file')
+  end
+  if not has_line(string.rep(' ', 5) .. reaction .. ' ') then
+    fail('message_indent did not add five spaces before the reaction')
+  end
+  if not has_line(string.rep(' ', 5) .. '💬 3 replies') then
+    fail('message_indent did not add five spaces before the reply count')
+  end
+  paint_thread()
+  header = rows()[1] or ''
+  if not header:find('^● ' .. string.rep(' ', 3) .. '%[') then
+    fail('a thread parent with header_indent does not start with the bullet: ' .. header)
+  end
+
+  ui_cfg.header_indent = 'wide'
+  ui_cfg.message_indent = -4
+  paint_channel()
+  header = rows()[1] or ''
+  if header:sub(1, 1) ~= '[' or not has_line('  parent snippet here') then
+    fail('an invalid indent did not keep 0 spaces and 2 spaces: ' .. header)
+  end
+
+  ui_cfg.header_indent = saved_header
+  ui_cfg.message_indent = saved_body
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  line('message_indent=true')
+end)()
+
 for _, call in ipairs(vim.fn.readdir(call_dir)) do
   local body = table.concat(vim.fn.readfile(call_dir .. '/' .. call), '\n')
   if body:find(dummy, 1, true) and body:find('ARGV', 1, true) then

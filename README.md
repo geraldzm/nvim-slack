@@ -136,6 +136,11 @@ require('nvim-slack').setup({
     show_timestamps = true,
     date_format = '%d/%m/%y %H:%M',
     highlight_mentions = true,
+    -- Spaces before the time, and before each message line.
+    -- The line number column already leaves one space.
+    -- A thread's first line still starts with ●.
+    header_indent = 0,
+    message_indent = 2,
   },
 })
 ```
@@ -175,7 +180,7 @@ The direction is relative to the window you are in. From the chat, left moves to
 | `:e` | Reload the open chat or thread |
 | `q` | Close Slack |
 
-The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` opens a Telescope dialog of the 20 newest threads and leaves this chat on screen. The channel list, the chat, and the composer show relative line numbers.
+The top of the message pane stays on screen. It shows the channel, and in a thread it also shows that thread. `n` leaves the thread. `T` opens a Telescope dialog of the 20 newest threads and leaves this chat on screen. The channel list, the chat, and the composer show relative line numbers. The time starts in the next column. The message text, a shared file, a reaction, and the reply count sit `message_indent` spaces in, which is 2. `header_indent` adds spaces before the time, which is 0. A thread's first line still starts with ●.
 
 #### Messages View (right pane)
 | Key | Action |

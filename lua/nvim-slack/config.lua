@@ -20,6 +20,11 @@ local defaults = {
     show_timestamps = true,
     date_format = '%d/%m/%y %H:%M',
     highlight_mentions = true,
+    -- Spaces before the time. The number column already leaves one space.
+    -- A thread's first line still starts with ●.
+    header_indent = 0,
+    -- Spaces before the message text, a file, a reaction, and the reply count.
+    message_indent = 2,
   },
 
   -- Behavior
@@ -48,9 +53,24 @@ local defaults = {
 -- Current configuration
 local config = {}
 
+-- A spacing count is a whole number of spaces. Anything else keeps the default.
+local function spacing_count(value, fallback)
+  if type(value) ~= 'number' or value ~= value or value < 0 or value == math.huge then
+    return fallback
+  end
+  local n = math.floor(value)
+  if n > 64 then
+    return 64
+  end
+  return n
+end
+
 -- Merge user config with defaults
 local function merge_config(user_opts)
   local merged = vim.tbl_deep_extend('force', defaults, user_opts or {})
+  merged.ui = merged.ui or {}
+  merged.ui.header_indent = spacing_count(merged.ui.header_indent, defaults.ui.header_indent)
+  merged.ui.message_indent = spacing_count(merged.ui.message_indent, defaults.ui.message_indent)
 
   -- Validate token
   if merged.token and not merged.token:match('^xoxp%-') then
@@ -69,6 +89,13 @@ end
 -- Get current configuration
 function M.get()
   return config
+end
+
+-- Spaces before the time, and spaces before each message line.
+-- Missing or invalid values use the default layout: 0 and 2.
+function M.indents()
+  local ui = type(config.ui) == 'table' and config.ui or {}
+  return spacing_count(ui.header_indent, 0), spacing_count(ui.message_indent, 2)
 end
 
 -- Get specific config value
