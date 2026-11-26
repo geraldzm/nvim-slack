@@ -115,7 +115,9 @@ elif "auth.test" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
 elif "auth.test" in text_argv and "xoxp-dummy-workspace-broken" in text_stdin:
     body = '{"ok":false,"error":"invalid_auth"}'
 elif "conversations.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
-    body = '{"ok":true,"channels":[{"id":"C_BETAWS","name":"beta-room"}]}'
+    body = '{"ok":true,"channels":[{"id":"C_BETAWS","name":"beta-room","has_unreads":true},{"id":"D_NIA","is_im":true,"user":"U_NIA"}]}'
+elif "users.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
+    body = '{"ok":true,"members":[{"id":"U_NIA","name":"nia","real_name":"Nia West","profile":{"display_name":"Nia West"}}]}'
 elif "users.list" in text_argv:
     body = '{"ok":true,"members":[{"id":"U_ZED","name":"zed","real_name":"Zed Person","profile":{"display_name":"Zed"}},{"id":"U_QUINN","name":"mina","real_name":"Mina Cole","profile":{"display_name":"Mina Cole"}},{"id":"U_OMAR","name":"omar","real_name":"Omar Hale","profile":{"display_name":"Omar Hale (Northwind)"}},{"id":"U_SELF","name":"self","real_name":"Self Person","profile":{"display_name":"Self Person"}}]}'
 elif "files.info" in text_argv:
@@ -239,7 +241,7 @@ elif "conversations.history" in text_argv and slack_form("channel") == "C_SCROLL
         msgs.append({"type": "message", "user": "U_ZED", "text": "scroll line %d" % i, "ts": "%d.000" % i})
     body = json.dumps({"ok": True, "has_more": False, "messages": msgs})
 elif "conversations.history" in text_argv and slack_form("channel") == "C_BETAWS":
-    body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_BETA","text":"beta workspace chat","ts":"31.000"}]}'
+    body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_NIA","text":"beta workspace chat","ts":"31.000"}]}'
 elif "conversations.history" in text_argv or "conversations.replies" in text_argv:
     body = '{"ok":true,"has_more":false,"messages":[{"type":"message","user":"U_ZED","text":"hello","ts":"10.000"}]}'
 sys.stdout.write(body + "\n200")
@@ -3259,6 +3261,12 @@ return M
     if not chat:find('beta workspace chat', 1, true) or chat:find('alpha workspace chat', 1, true) or chat:find('billing channel root', 1, true) then
       fail('the previous workspace chat stayed on screen: ' .. chat)
     end
+    if not chat:find('Nia West', 1, true) or chat:find('U_NIA', 1, true) or chat:find('U_BETA', 1, true) or chat:find('Zed', 1, true) or chat:find('Mina', 1, true) then
+      fail('the new chat header did not show this workspace member: ' .. chat)
+    end
+    if not side:find('Nia West', 1, true) or side:find('@%.%.%.', 1, false) or side:find('U_NIA', 1, true) or side:find('Zed', 1, true) or side:find('Mina', 1, true) or side:find('Omar', 1, true) then
+      fail('the DM row did not show this workspace member: ' .. side)
+    end
     if state.view_mode ~= 'channel' or not state.current_channel or state.current_channel.id ~= 'C_BETAWS' then
       fail('enter did not open the chosen workspace channel')
     end
@@ -3317,6 +3325,9 @@ return M
     if not restored_ok or api.get_token() ~= dummy then
       fail('the dummy workspace was not restored')
     end
+    local users = require('nvim-slack.api.users')
+    users.clear_cache()
+    users.populate_cache(function() end)
     state.channels = { { id = 'C_ALPHA', name = 'alpha' } }
     state.current_channel = { id = 'C_ALPHA', name = 'alpha' }
     state.view_mode = 'channel'

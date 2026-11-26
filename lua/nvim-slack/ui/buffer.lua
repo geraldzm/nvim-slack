@@ -2568,7 +2568,10 @@ function M.switch_workspace(workspace)
 
     M.stop_thread_scan()
     require('nvim-slack.ui.threads').reset()
-    require('nvim-slack.api.users').clear_cache()
+    local users = require('nvim-slack.api.users')
+    users.clear_cache()
+    -- Mentions from the previous workspace must not be looked up with the new token.
+    pending_mentions = {}
     thread_scanned_at = {}
     chat_jumps = {}
     chat_jump_at = 0
@@ -2611,7 +2614,11 @@ function M.switch_workspace(workspace)
     end
     M.update_location_bar()
     M.render_channels()
-    M.refresh_channels()
+    -- Same order as open(): names before the channel list, so the first paint
+    -- is not raw user ids or a pending DM.
+    users.populate_cache(function()
+      M.refresh_channels()
+    end)
   end, { label = label })
 end
 
