@@ -84,6 +84,7 @@ local state = {
 local remember_chat
 local note_motion
 local watch_cursor_jumps
+local message_covering
 
 local function newest_ts(messages)
   if not messages or #messages == 0 then
@@ -1147,10 +1148,33 @@ local function push_place(place)
   end
 end
 
+-- The place names the message under the cursor. CursorMoved selects that
+-- message in a real session. This timer also runs when CursorMoved does not,
+-- and it leaves follow_bottom alone so a refresh can still stay at the bottom.
+local function sync_place_message()
+  if state.rendering or state.restoring or not message_covering then
+    return
+  end
+  local win = state.messages_win
+  if not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(win)[1]
+  local best, best_line = message_covering(line)
+  if not best or best == state.selected_message then
+    return
+  end
+  state.selected_message = best
+  if best_line then
+    state.message_cursor = best_line
+  end
+end
+
 remember_chat = function()
   if chat_jump_restore then
     return
   end
+  sync_place_message()
   local place = chat_place()
   if not place then
     return
@@ -1196,6 +1220,7 @@ note_motion = function()
   end
   local jumped = chat_jump_mark ~= nil and mark ~= chat_jump_mark
   chat_jump_mark = mark
+  sync_place_message()
   local place = chat_place()
   if not place then
     return
@@ -1717,7 +1742,7 @@ local function record_header(rec)
 end
 
 -- The message whose header is the greatest line at or above this row.
-local function message_covering(line)
+message_covering = function(line)
   local best_line = nil
   local best = nil
   for _, info in ipairs(state.message_records or {}) do

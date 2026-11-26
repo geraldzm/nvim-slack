@@ -2545,9 +2545,14 @@ end
   local function row_text(row)
     return vim.api.nvim_buf_get_lines(state.messages_buf, row - 1, row, false)[1] or ''
   end
+  local function cursor_row()
+    return vim.api.nvim_win_get_cursor(state.messages_win)[1]
+  end
   local function cursor_line()
-    local row = vim.api.nvim_win_get_cursor(state.messages_win)[1]
-    return row_text(row)
+    return row_text(cursor_row())
+  end
+  local function place_log(tag)
+    line(tag .. '=' .. chat_id() .. ' row=' .. cursor_row() .. ' | ' .. cursor_line())
   end
   local function put_cursor(row)
     vim.api.nvim_set_current_win(state.messages_win)
@@ -2603,28 +2608,35 @@ end
   end
   press('<C-o>')
   expect_place(function()
-    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == top_text
+    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_row() == 1 and cursor_line() == top_text
   end, function()
     return 'ctrl-o did not return to the top of the first chat'
   end)
+  place_log('gg_back_top')
   press('<C-o>')
   expect_place(function()
-    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == later_text
+    return chat_id() == 'C_PLACES'
+      and state.view_mode == 'channel'
+      and cursor_row() == later_row
+      and cursor_line() == later_text
   end, function()
     return 'ctrl-o did not return to the line from before gg'
   end)
+  place_log('gg_back_earlier')
   press('<C-i>')
   expect_place(function()
-    return chat_id() == 'C_PLACES' and cursor_line() == top_text
+    return chat_id() == 'C_PLACES' and cursor_row() == 1 and cursor_line() == top_text
   end, function()
     return 'ctrl-i did not walk forward to the top of the first chat'
   end)
+  place_log('gg_forward_top')
   press('<C-i>')
   expect_place(function()
     return chat_id() == 'C_OTHER' and state.view_mode == 'channel'
   end, function()
     return 'ctrl-i did not walk forward to the second chat'
   end)
+  place_log('gg_forward_chat')
 
   open_named(1)
   count = vim.api.nvim_buf_line_count(state.messages_buf)
@@ -2652,17 +2664,23 @@ end
   open_named(2)
   press('<C-o>')
   expect_place(function()
-    return chat_id() == 'C_PLACES' and state.view_mode == 'channel' and cursor_line() == landed
+    return chat_id() == 'C_PLACES'
+      and state.view_mode == 'channel'
+      and cursor_row() == before_row + 1
+      and cursor_line() == landed
   end, function()
     return 'ctrl-o after j did not land on the line j moved to'
   end)
+  place_log('j_back')
   press('<C-o>')
   vim.wait(2000, function()
-    return not (chat_id() == 'C_PLACES' and cursor_line() == landed)
+    return chat_id() ~= 'C_PLACES'
   end, 20)
-  if chat_id() == 'C_PLACES' and cursor_line() == before_text then
-    fail('j left an extra older place: ' .. cursor_line())
+  if chat_id() == 'C_PLACES' then
+    fail('j left an extra older place: row ' .. cursor_row() .. ' ' .. cursor_line())
   end
+  place_log('j_no_extra')
+  line('j_skipped=' .. before_text)
 end)()
 
 line('chat_jumps=true')
