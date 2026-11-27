@@ -297,7 +297,7 @@ prepare_message_buffer = function(buf)
       M.reply_to_thread()
     end
   end, opts)
-  vim.keymap.set('n', 'e', function()
+  vim.keymap.set('n', 'E', function()
     if state.view_mode ~= 'threads' then
       require('nvim-slack.ui.reactions').open()
     end

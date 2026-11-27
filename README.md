@@ -199,7 +199,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | Key | Action |
 |-----|--------|
 | `t` | Reply to selected message in thread |
-| `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `E` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a Slack link to a message, open that message. On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `K` | On a `File:` line, preview that file. Enter still downloads it |
 
@@ -222,7 +222,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `W` | Switch Slack workspace from a Telescope dialog |
 | `n` | Go back to the channel |
 | `t` | Reply to selected message in thread |
-| `e` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `E` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
 | `<Enter>` | On a Slack link to a message, open that message. On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `K` | On a `File:` line, preview that file. Enter still downloads it |
 | `r` or `:e` | Reload this thread from Slack |

@@ -1290,6 +1290,34 @@ local shown = picker.visible_labels()
 if not shown[1] or not shown[1]:find('remove', 1, true) or not shown[1]:find('thumbsup', 1, true) then
   fail('picker did not show remove first: ' .. tostring(shown[1]))
 end
+;(function()
+  local query_at, list_at
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    local cfg = vim.api.nvim_win_get_config(win)
+    if cfg.relative ~= '' and cfg.zindex == 61 then
+      query_at = vim.fn.win_screenpos(win)[1]
+    elseif cfg.relative ~= '' and cfg.zindex == 60 then
+      list_at = vim.fn.win_screenpos(win)[1]
+    end
+  end
+  if not query_at or not list_at or list_at < query_at + 3 then
+    fail('the search box covers the first emoji: ' .. tostring(query_at) .. ' ' .. tostring(list_at))
+  end
+  local function mapped(lhs)
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(state.messages_buf, 'n')) do
+      if map.lhs == lhs then
+        return true
+      end
+    end
+    return false
+  end
+  if not mapped('E') then
+    fail('E is not mapped on the chat')
+  end
+  if mapped('e') then
+    fail('e is mapped on the chat')
+  end
+end)()
 local seen_calls = call_set()
 picker.accept()
 local removed = false

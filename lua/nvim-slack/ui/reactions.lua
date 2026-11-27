@@ -1,4 +1,4 @@
--- Searchable reaction picker. e opens it on the selected message.
+-- Searchable reaction picker. E opens it on the selected message.
 -- Enter adds the highlighted emoji. A reaction you already added is listed
 -- first as a remove row.
 local M = {}
@@ -329,12 +329,17 @@ function M.open()
   local width = math.max(24, math.min(42, win_width - col))
   local list_h = math.max(1, math.min(LIST_HEIGHT, #matches))
   local query_row, list_row
-  if win_height - screen_row >= list_h + 1 or cursor_row < list_h + 1 then
+  -- The border is drawn outside the content row. The query is one row tall,
+  -- so the list starts three rows later: the query, its bottom border, and
+  -- the list's top border. One row closer and that border covers the first emoji.
+  local list_gap = 3
+  local room_below = win_height - screen_row
+  if room_below >= list_h + list_gap + 1 or cursor_row < list_h + list_gap + 1 then
     query_row = cursor_row + 1
-    list_row = query_row + 1
+    list_row = query_row + list_gap
   else
-    query_row = math.max(0, cursor_row - list_h - 1)
-    list_row = query_row + 1
+    list_row = math.max(list_gap + 1, cursor_row - list_h)
+    query_row = list_row - list_gap
   end
 
   list_buf = vim.api.nvim_create_buf(false, true)
