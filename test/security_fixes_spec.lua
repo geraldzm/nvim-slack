@@ -490,8 +490,25 @@ local function send(channel, text)
   state.view_mode = 'channel'
   state.thread_ts = nil
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { text })
-  local n = #calls()
   ui.send_message()
+  -- The post is a background curl so the progress line can move. The draft
+  -- stays until that curl's callback has refreshed the channel.
+  local posted = vim.wait(4000, function()
+    local pending = table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), '\n')
+    if pending ~= '' then
+      return false
+    end
+    for _, call in ipairs(calls()) do
+      local argv = argv_of(call)
+      if argv:find('chat.postMessage', 1, true) and argv:find('channel=' .. channel.id, 1, true) then
+        return true
+      end
+    end
+    return false
+  end, 20)
+  if not posted then
+    fail('send_message did not post channel=' .. channel.id)
+  end
   local found = nil
   for _, call in ipairs(calls()) do
     local argv = argv_of(call)
@@ -506,7 +523,7 @@ local function send(channel, text)
     end
   end
   if not found then
-    fail('send_message did not post channel=' .. channel.id .. ' (calls before ' .. n .. ')')
+    fail('send_message did not post channel=' .. channel.id)
   end
   return found
 end

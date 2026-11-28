@@ -126,6 +126,15 @@ elif "auth.test" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
     body = '{"ok":true,"user_id":"U_BETA","user":"beta","team_id":"T_BETA","team":"Beta Team"}'
 elif "auth.test" in text_argv and "xoxp-dummy-workspace-broken" in text_stdin:
     body = '{"ok":false,"error":"invalid_auth"}'
+elif "auth.test" in text_argv:
+    body = json.dumps({
+        "ok": True,
+        "user_id": "U_SELF",
+        "user": "self",
+        "team_id": "T1",
+        "team": "Team",
+        "url": "https://" + "team" + ".slack.com/",
+    })
 elif "conversations.list" in text_argv and "xoxp-dummy-workspace-beta" in text_stdin:
     body = '{"ok":true,"channels":[{"id":"C_BETAWS","name":"beta-room","has_unreads":true},{"id":"D_NIA","is_im":true,"user":"U_NIA"}]}'
 elif "conversations.list" in text_argv and os.environ.get("NVIM_SLACK_LIST_THREADS") == "1":
@@ -4596,6 +4605,20 @@ end)()
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'x', false)
   end
 
+  -- Declared here so send_keys closes over this local. A later `local seen`
+  -- would be a different variable, and the wait would read a nil global.
+  local seen
+
+  local function send_keys()
+    composer_keys('<CR>')
+    local ok = vim.wait(4000, function()
+      return draft() == '' and #new_calls(seen) > 0
+    end, 20)
+    if not ok then
+      fail('the send did not finish')
+    end
+  end
+
   local function mapped_cv(buf, mode)
     for _, item in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
       if item.lhs == '<C-V>' or item.lhs == '<C-v>' then
@@ -4708,7 +4731,7 @@ end)()
   vim.api.nvim_set_current_win(state.input_win)
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'stay' })
   vim.env.NVIM_SLACK_CLIPBOARD = 'empty'
-  local seen = call_set()
+  seen = call_set()
   composer_keys('i<C-v><Esc>')
   if draft() ~= 'stay' then
     fail('an empty clipboard changed the draft: ' .. draft())
@@ -4740,7 +4763,7 @@ end)()
 
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'ship the notes [Image #1][Image #2]' })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   if draft() ~= '' then
     fail('a sent draft stayed in the composer: ' .. draft())
   end
@@ -4754,6 +4777,13 @@ end)()
   end
   if #posted_text ~= 0 then
     fail('the text was posted again without the files')
+  end
+  local upload_log = require('nvim-slack.ui.files').progress_log()
+  if not upload_log:find('image-1.png', 1, true) or not upload_log:find('image-2.png', 1, true) then
+    fail('upload progress did not name both images: ' .. upload_log)
+  end
+  if not upload_log:find('[', 1, true) or not upload_log:find('%', 1, true) or not upload_log:find('0 B /', 1, true) then
+    fail('upload progress is not the download bar: ' .. upload_log)
   end
   local names = {}
   for _, body in ipairs(uploads) do
@@ -4802,7 +4832,7 @@ end)()
     fail('the next draft did not start again at image 1: ' .. draft())
   end
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   if draft() ~= '' then
     fail('an image-only draft stayed in the composer: ' .. draft())
   end
@@ -4827,7 +4857,7 @@ end)()
   end
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'keep [Image #1]' })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   sent = new_calls(seen)
   uploads = select_calls(sent, 'files.getUploadURLExternal')
   if #uploads ~= 1 or form_value(uploads[1], 'filename') ~= 'image-1.png' then
@@ -4846,7 +4876,7 @@ end)()
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'hello [Image #1]', 'world' })
   vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   sent = new_calls(seen)
   completes = select_calls(sent, 'files.completeUploadExternal')
   if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 1 then
@@ -4868,7 +4898,7 @@ end)()
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'see [Image #1] a [Image #2] shot' })
   vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   sent = new_calls(seen)
   completes = select_calls(sent, 'files.completeUploadExternal')
   if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 2 then
@@ -4890,7 +4920,7 @@ end)()
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'a [Image #1] b [Image #2] c' })
   vim.api.nvim_win_set_cursor(state.input_win, { 1, 0 })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   sent = new_calls(seen)
   completes = select_calls(sent, 'files.completeUploadExternal')
   if #completes ~= 1 or #select_calls(sent, 'files.getUploadURLExternal') ~= 2 then
@@ -4911,7 +4941,7 @@ end)()
   composer_keys('i<C-v><Esc>')
   vim.api.nvim_buf_set_lines(state.input_buf, 0, -1, false, { 'in thread [Image #1]' })
   seen = call_set()
-  composer_keys('<CR>')
+  send_keys()
   sent = new_calls(seen)
   completes = select_calls(sent, 'files.completeUploadExternal')
   if #completes ~= 1 then
@@ -4946,7 +4976,13 @@ end)()
   end
   seen = call_set()
   composer_keys('<CR>')
+  local rejected = vim.wait(4000, function()
+    return #notices > 0
+  end, 20)
   vim.notify = real_notify
+  if not rejected then
+    fail('the rejected upload did not finish')
+  end
   if draft() ~= kept then
     fail('a rejected upload changed the draft: ' .. draft())
   end
@@ -5025,6 +5061,17 @@ end)()
   vim.api.nvim_set_current_win(state.input_win)
   vim.cmd('stopinsert')
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<CR>', true, false, true), 'x', false)
+  local sent_ok = vim.wait(4000, function()
+    local pending = table.concat(vim.api.nvim_buf_get_lines(state.input_buf, 0, -1, false), '\n')
+    return pending == ''
+  end, 20)
+  if not sent_ok then
+    fail('sending did not finish')
+  end
+  local send_log = require('nvim-slack.ui.files').progress_log()
+  if not send_log:find('sent from the composer', 1, true) or not send_log:find('%', 1, true) then
+    fail('a text send has no progress: ' .. send_log)
+  end
   last = vim.api.nvim_buf_line_count(state.messages_buf)
   local cursor = vim.api.nvim_win_get_cursor(state.messages_win)[1]
   local bot = botline()
@@ -5165,6 +5212,81 @@ for _, call in ipairs(vim.fn.readdir(call_dir)) do
     end
   end
 end
+
+;(function()
+  local utils = require('nvim-slack.utils')
+  local api = require('nvim-slack.api')
+  local host = 'https://' .. 'team' .. '.slack.com/'
+  local parent_ts = '1700000000.000100'
+  local reply_ts = '1700000005.000100'
+  local channel_id = 'C_LINK'
+  local parent = utils.message_permalink(host, channel_id, parent_ts, parent_ts)
+  local reply = utils.message_permalink(host, channel_id, reply_ts, parent_ts)
+  if parent ~= host:gsub('/$', '') .. '/archives/' .. channel_id .. '/p1700000000000100' then
+    fail('a parent message link has a query')
+  end
+  if not reply or not reply:find('thread_ts=' .. parent_ts, 1, true) or not reply:find('cid=' .. channel_id, 1, true) then
+    fail('a reply link does not open its thread')
+  end
+  local parsed = utils.slack_message_link(reply, 1)
+  if not parsed or parsed.channel_id ~= channel_id or parsed.ts ~= reply_ts or parsed.thread_ts ~= parent_ts then
+    fail('a copied reply link did not name that reply')
+  end
+  if utils.message_permalink('http://' .. 'team' .. '.slack.com/', channel_id, parent_ts) then
+    fail('an http message link was accepted')
+  end
+  local authed = false
+  api.connect(dummy, function(ok, err)
+    authed = ok == true
+    if not ok then
+      fail('message link auth failed: ' .. tostring(err))
+    end
+  end)
+  if not authed or api.get_user_info().workspace_url ~= host then
+    fail('auth.test did not keep the workspace url')
+  end
+  state.current_channel = { id = channel_id, name = 'link' }
+  state.view_mode = 'channel'
+  state.thread_parent = nil
+  state.messages = {
+    {
+      type = 'message',
+      user = 'U_ZED',
+      text = 'share this reply',
+      ts = reply_ts,
+      thread_ts = parent_ts,
+    },
+  }
+  ui.render_messages({ ignore_edits = true })
+  vim.api.nvim_set_current_win(state.messages_win)
+  vim.api.nvim_win_set_cursor(state.messages_win, { 1, 0 })
+  local mapped = false
+  for _, item in ipairs(vim.api.nvim_buf_get_keymap(state.messages_buf, 'n')) do
+    if item.lhs == '<Space>pm' or item.lhs == ' pm' then
+      mapped = item.desc == 'Copy the message link'
+    end
+  end
+  if not mapped then
+    fail('space p m is not mapped on the chat')
+  end
+  for _, item in ipairs(vim.api.nvim_buf_get_keymap(state.channels_buf, 'n')) do
+    if item.lhs == '<Space>pm' or item.lhs == ' pm' then
+      fail('space p m is mapped on the channel list')
+    end
+  end
+  vim.fn.setreg('"', 'not-a-link')
+  state.view_mode = 'threads'
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Space>pm', true, false, true), 'x', false)
+  if vim.fn.getreg('"') ~= 'not-a-link' then
+    fail('the thread list copied a message link')
+  end
+  state.view_mode = 'channel'
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Space>pm', true, false, true), 'x', false)
+  if vim.fn.getreg('"') ~= reply then
+    fail('space p m did not copy the message link')
+  end
+  line('message_link=true')
+end)()
 
 ;(function()
   local suffix = '.slack.com'

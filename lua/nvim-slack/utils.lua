@@ -250,6 +250,159 @@ function M.post_binary(url, bytes)
   return true
 end
 
+-- The byte POST without blocking the editor. The URL still goes in the stdin
+-- config, and the bytes still go through a 0600 file. --progress-bar writes
+-- the percent to stderr so the same bar a download uses can move.
+function M.post_binary_async(url, bytes, callback, on_progress)
+  if type(callback) ~= 'function' then
+    return
+  end
+  if type(url) ~= 'string' or not url:match('^https://') or url:find('[\r\n]', 1) then
+    callback(nil, 'Upload URL was rejected')
+    return
+  end
+  if type(bytes) ~= 'string' or bytes == '' then
+    callback(nil, 'Nothing to upload')
+    return
+  end
+  if not vim.loop or not vim.loop.spawn or not vim.loop.new_pipe then
+    local ok, err = M.post_binary(url, bytes)
+    if ok and on_progress then
+      on_progress(#bytes)
+    end
+    callback(ok, err)
+    return
+  end
+  local tmp = vim.fn.tempname()
+  local fd = vim.loop.fs_open(tmp, 'w', tonumber('0600', 8))
+  if not fd then
+    callback(nil, 'Upload failed')
+    return
+  end
+  local pending = bytes
+  local offset = 0
+  while pending ~= '' do
+    local wrote = vim.loop.fs_write(fd, pending, offset)
+    if type(wrote) ~= 'number' or wrote <= 0 then
+      vim.loop.fs_close(fd)
+      os.remove(tmp)
+      callback(nil, 'Upload failed')
+      return
+    end
+    offset = offset + wrote
+    pending = pending:sub(wrote + 1)
+  end
+  vim.loop.fs_close(fd)
+  vim.loop.fs_chmod(tmp, tonumber('0600', 8))
+
+  local stdout = vim.loop.new_pipe(false)
+  local stderr = vim.loop.new_pipe(false)
+  local stdin = vim.loop.new_pipe(false)
+  local out = {}
+  local tail = ''
+  local stdout_closed = false
+  local exited = false
+  local settled = false
+  local code = 1
+  local function finish()
+    if settled or not stdout_closed or not exited then
+      return
+    end
+    settled = true
+    os.remove(tmp)
+    if code ~= 0 then
+      callback(nil, 'curl failed with exit code: ' .. tostring(code))
+      return
+    end
+    local text = table.concat(out)
+    local status = tonumber(text:match('\n(%d%d%d)%s*$') or text:match('^(%d%d%d)%s*$')) or 0
+    if status ~= 200 then
+      callback(nil, 'HTTP error: ' .. status)
+      return
+    end
+    if on_progress then
+      on_progress(#bytes)
+    end
+    callback(true)
+  end
+  local handle
+  handle = vim.loop.spawn('curl', {
+    args = {
+      '--progress-bar',
+      '--show-error',
+      '-X', 'POST',
+      '-K', '-',
+      '--data-binary', '@' .. tmp,
+      '-w', '\n%{http_code}',
+    },
+    stdio = { stdin, stdout, stderr },
+  }, function(exit_code)
+    code = exit_code or 1
+    exited = true
+    if handle and not handle:is_closing() then
+      handle:close()
+    end
+    vim.schedule(finish)
+  end)
+  if not handle then
+    os.remove(tmp)
+    if stdout and not stdout:is_closing() then
+      stdout:close()
+    end
+    if stderr and not stderr:is_closing() then
+      stderr:close()
+    end
+    if stdin and not stdin:is_closing() then
+      stdin:close()
+    end
+    callback(nil, 'curl failed')
+    return
+  end
+  stdout:read_start(function(_, data)
+    if data then
+      out[#out + 1] = data
+      return
+    end
+    stdout:read_stop()
+    if not stdout:is_closing() then
+      stdout:close()
+    end
+    stdout_closed = true
+    vim.schedule(finish)
+  end)
+  stderr:read_start(function(_, data)
+    if not data then
+      stderr:read_stop()
+      if not stderr:is_closing() then
+        stderr:close()
+      end
+      return
+    end
+    if not on_progress then
+      return
+    end
+    tail = (tail .. data):sub(-120)
+    local pct = nil
+    for n in tail:gmatch('(%d+%.%d+)%%') do
+      pct = tonumber(n)
+    end
+    if pct then
+      on_progress(math.floor(#bytes * pct / 100))
+    end
+  end)
+  local config = 'url = "' .. curl_config_quoted(url) .. '"\n'
+  stdin:write(config, function()
+    if stdin:is_closing() then
+      return
+    end
+    stdin:shutdown(function()
+      if not stdin:is_closing() then
+        stdin:close()
+      end
+    end)
+  end)
+end
+
 -- Format timestamp
 function M.format_timestamp(timestamp, format)
   format = format or '%d/%m/%y %H:%M'
@@ -434,6 +587,34 @@ function M.slack_message_link(line, col)
     end
   end
   return nil
+end
+
+-- The share link Slack shows for a message. The workspace URL comes from
+-- auth.test. A reply adds the parent timestamp so the link opens the thread.
+function M.message_permalink(workspace_url, channel_id, ts, thread_ts)
+  if type(workspace_url) ~= 'string' or type(channel_id) ~= 'string' or ts == nil then
+    return nil
+  end
+  if workspace_url:find('[\r\n]', 1) or channel_id:find('[\r\n]', 1) then
+    return nil
+  end
+  local base = workspace_url:match('^(https://[^/%s]+)/?$')
+  if not base or not channel_id:match('^[CDG][A-Za-z0-9_]+$') then
+    return nil
+  end
+  ts = tostring(ts)
+  if not ts:match('^%d+%.%d+$') then
+    return nil
+  end
+  local link = base .. '/archives/' .. channel_id .. '/p' .. (ts:gsub('%.', ''))
+  if thread_ts == nil or tostring(thread_ts) == '' or tostring(thread_ts) == ts then
+    return link
+  end
+  thread_ts = tostring(thread_ts)
+  if thread_ts:find('[\r\n]', 1) or not thread_ts:match('^%d+%.%d+$') then
+    return nil
+  end
+  return link .. '?thread_ts=' .. thread_ts .. '&cid=' .. channel_id
 end
 
 -- Parse Slack's mrkdwn format

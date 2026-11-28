@@ -19,6 +19,10 @@ function M.post_message(channel_id, text, callback, options)
     params.reply_broadcast = true
   end
 
+  local transport = nil
+  if options.async then
+    transport = { detached = true }
+  end
   api.api_request('chat.postMessage', params, function(data, error)
     if error then
       callback(nil, error)
@@ -26,6 +30,20 @@ function M.post_message(channel_id, text, callback, options)
     end
 
     callback(data)
+  end, transport)
+end
+
+-- The share URL for one message. Slack fills in the workspace host.
+function M.permalink(channel_id, ts, callback)
+  api.api_request('chat.getPermalink', {
+    channel = channel_id,
+    message_ts = ts,
+  }, function(data, error)
+    if error then
+      callback(nil, error)
+      return
+    end
+    callback(data.permalink)
   end)
 end
 

@@ -333,6 +333,9 @@ end
 local function progress_line(job)
   local name = clip_name(job.name)
   if job.status == 'saved' then
+    if job.done_word then
+      return string.format('  %s  %s', name, job.done_word)
+    end
     return string.format('  %s  saved  %s', name, job.where or '')
   end
   if job.status == 'failed' then
@@ -524,6 +527,50 @@ end
 
 function M.progress_log()
   return table.concat(painted, '\n')
+end
+
+-- Same line as a download: spinner, name, bar, percent, bytes. done_word is
+-- "sent" instead of "saved", because an upload is not written to disk.
+function M.begin_upload(spec)
+  spec = spec or {}
+  local total = tonumber(spec.total)
+  local job = {
+    name = spec.name or 'message',
+    total = total and total > 0 and total or nil,
+    received = 0,
+    status = 'running',
+    upload = true,
+  }
+  transfers[#transfers + 1] = job
+  paint()
+  return job
+end
+
+function M.upload_bytes(job, received)
+  if not job or job.settled then
+    return
+  end
+  job.received = tonumber(received) or 0
+  job.status = 'running'
+end
+
+function M.finish_upload(job, ok, err)
+  if not job or job.settled then
+    return
+  end
+  job.settled = true
+  job.done_at = vim.loop.now()
+  if ok then
+    job.status = 'saved'
+    job.done_word = 'sent'
+    if job.total and job.total > 0 then
+      job.received = job.total
+    end
+  else
+    job.status = 'failed'
+    job.error = err or 'failed'
+  end
+  paint()
 end
 
 local function report_done(job, path)

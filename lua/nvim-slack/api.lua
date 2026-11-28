@@ -52,6 +52,11 @@ function M.connect(token, callback, opts)
       state.team_id = data.team_id
       state.user = data.user
       state.team = data.team
+      local workspace_url = data.url
+      if type(workspace_url) ~= 'string' or not workspace_url:match('^https://[^/%s]+/?$') then
+        workspace_url = nil
+      end
+      state.workspace_url = workspace_url
 
       -- Keep the token that just authenticated. setup().token stays nil when
       -- the token comes from SLACK_APP_TOKEN or ~/.config/nvim/slack-token.
@@ -76,6 +81,7 @@ function M.disconnect()
   state.workspace_label = nil
   state.user_id = nil
   state.team_id = nil
+  state.workspace_url = nil
 end
 
 -- Make API request. options.async uses a background curl so a long scan does
@@ -165,6 +171,7 @@ function M.get_user_info()
     user = state.user,
     team = state.team,
     workspace_label = state.workspace_label,
+    workspace_url = state.workspace_url,
   }
 end
 

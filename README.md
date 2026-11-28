@@ -192,6 +192,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 | `i`, `a`, `I`, `A`, `o`, `O` | Edit your own message. On someone else's message, move to the composer |
 | `r` | Refresh messages in current channel |
 | `<leader>fw` | Search messages across chats with Telescope |
+| `<leader>pm` | Copy the link to the message under the cursor |
 | `:e` | Reload this chat or the open thread |
 | `q` | Close Slack |
 
@@ -200,6 +201,7 @@ The top of the message pane stays on screen. It shows the channel, and in a thre
 |-----|--------|
 | `t` | Reply to selected message in thread |
 | `E` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `<leader>pm` | Copy the link to the message under the cursor |
 | `<Enter>` | On a Slack link to a message, open that message. On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `K` | On a `File:` line, preview that file. Enter still downloads it |
 
@@ -207,7 +209,7 @@ A shared file is a line under the message, `File: traces.zip  19 MB`. Press Ente
 
 `K` on that same line opens the file in a floating window from a temporary copy under Neovim's cache directory, kept by the Slack file id so the same file is not fetched again. That copy is not saved into Downloads. Escape closes the preview. Enter still downloads the file into `~/Downloads` when that folder exists, otherwise the current directory. Preview is optional and uses [snacks.nvim image](https://github.com/folke/snacks.nvim/blob/main/docs/image.md). It covers pdf, png, jpg, jpeg, gif, bmp, webp, tiff, heic, avif, mp4, mov, avi, mkv, and webm. It also opens markdown, html, norg, tsx, javascript, css, vue, svelte, scss, latex, and typst so snacks can render images and LaTeX math inside those documents. A zip is not previewed. Without snacks.nvim, `K` says preview is unavailable and the chat stays as it is. A terminal that cannot draw images does not change the download.
 
-Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. Enter on a Slack link to a message opens that message. A link into a thread opens the thread on that message. Earlier replies stay above it, and messages sent after it stay on screen, in the order they were sent. `Ctrl-O` returns to the place you left, which after a link is the message you were reading, and `Ctrl-I` comes back to the linked message. Other people's messages stay as they are.
+Your own messages can be edited in the chat. Move onto the text and change it. Enter while typing inserts a line. Press Esc, then Enter on the text, to send the update. Enter on a message you did not change opens its thread. Enter on a file line downloads the file. `<leader>pm` copies the Slack link for the message under the cursor. With Space as the leader, that chord is Space, then p, then m. A reply's link opens that reply in its thread. Enter on a Slack link to a message opens that message. A link into a thread opens the thread on that message. Earlier replies stay above it, and messages sent after it stay on screen, in the order they were sent. `Ctrl-O` returns to the place you left, which after a link is the message you were reading, and `Ctrl-I` comes back to the linked message. Other people's messages stay as they are.
 
 `T` opens a Telescope dialog of the 20 most recent threads you follow, newest first. The chat stays where it is. The prompt and the rows stay on the left, and the preview on the right shows the newest messages in the thread under the cursor, not the start of the thread, in the same split Telescope uses for code. Type a regular expression in the prompt to narrow those rows. `mina.*task` keeps a row where mina appears and, later in that row, task. Matching ignores case. An unfinished pattern is treated as plain text. A thread outside those 20 is left out and is not looked up. Each row is where the thread is and the start of the thread. A thread with unread messages is drawn in a different color, and it also shows how many are new. The 20 newest come from a workspace search for recent thread messages, then one replies lookup each for the opening text and the new-reply count. The whole history and the files are not downloaded. When that search is unavailable, the rows come from one recent page of each channel and DM instead. That list is built in the background when the channels load, so the dialog opens with the 20 newest threads already there to search. Opening it again does not fetch them again, and letting time pass does not clear the list. A newer thread can take a place in that list. Enter closes the dialog and opens that thread. Closing the dialog without a choice leaves the chat that was open. Without Telescope, `T` says Telescope is required and the chat stays. `n` leaves an open thread and returns to its channel. `r` or `:e` reloads the open chat or thread. `:e` does that from the channel list, the chat, and the composer. Slack on the web keeps its own unread mark until you open the thread there.
 
@@ -223,6 +225,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 | `n` | Go back to the channel |
 | `t` | Reply to selected message in thread |
 | `E` | Search emoji and react. Enter adds the highlighted one. A reaction you already added is listed first as remove |
+| `<leader>pm` | Copy the link to the message under the cursor |
 | `<Enter>` | On a Slack link to a message, open that message. On a `File:` line, download that file. A visual selection downloads only the file lines in it. On message text, update your message when you changed it, otherwise open the thread |
 | `K` | On a `File:` line, preview that file. Enter still downloads it |
 | `r` or `:e` | Reload this thread from Slack |
@@ -243,7 +246,7 @@ Your own messages can be edited in the chat. Move onto the text and change it. E
 
 Type `@` and pick a person from the completion menu (the same keys you use for other completions). The composer shows `@name`. The sent message notifies that person. `@here`, `@channel`, and `@everyone` are in the list too.
 
-In the composer, `<Ctrl-v>` pastes an image from the clipboard as `[Image #1]`, and the next paste in that draft is `[Image #2]`. Sending uploads every image whose token is still in the draft and delivers those files with the typed text. The tokens are not part of the message. A thread reply delivers the files in that thread. Clipboard text, when there is no image, pastes as text. The upload needs the `files:write` user scope. An app that is already installed has to be reinstalled after that scope is added.
+In the composer, `<Ctrl-v>` pastes an image from the clipboard as `[Image #1]`, and the next paste in that draft is `[Image #2]`. Sending uploads every image whose token is still in the draft and delivers those files with the typed text. The tokens are not part of the message. A message or an image shows the same progress line as a download while it is going out: a spinner, the name, a bar, the percent, and how many bytes have been sent. A thread reply delivers the files in that thread. Clipboard text, when there is no image, pastes as text. The upload needs the `files:write` user scope. An app that is already installed has to be reinstalled after that scope is added.
 
 #### Global Commands
 | Command | Action |

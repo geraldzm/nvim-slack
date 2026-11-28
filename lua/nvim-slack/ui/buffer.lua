@@ -302,6 +302,12 @@ prepare_message_buffer = function(buf)
       require('nvim-slack.ui.reactions').open()
     end
   end, opts)
+  -- Space, then p, then m, when Space is the leader. desc is the which-key label.
+  vim.keymap.set('n', '<leader>pm', function()
+    if state.view_mode ~= 'threads' then
+      M.copy_message_link()
+    end
+  end, { buffer = buf, silent = true, desc = 'Copy the message link' })
   vim.keymap.set('n', '<CR>', function()
     if state.view_mode == 'threads' then
       M.open_listed_thread()
@@ -1938,6 +1944,41 @@ local function restore_message_view(saved)
   pcall(vim.api.nvim_win_set_cursor, win, { line, saved.cursor[2] or 0 })
   pcall(vim.api.nvim_win_call, win, function()
     vim.fn.winrestview({ topline = saved.topline, lnum = line })
+  end)
+end
+
+local function yank_text(text)
+  pcall(vim.fn.setreg, '+', text)
+  pcall(vim.fn.setreg, '*', text)
+  vim.fn.setreg('"', text)
+  vim.notify('Copied message link', vim.log.levels.INFO)
+end
+
+-- Copy the Slack link for the message under the cursor.
+function M.copy_message_link()
+  if state.view_mode == 'threads' then
+    return
+  end
+  M.sync_selected_message()
+  local rec = state.selected_message
+  local channel = state.current_channel and state.current_channel.id
+  if type(rec) ~= 'table' or rec.ts == nil or rec.ts == '' or type(channel) ~= 'string' or channel == '' then
+    vim.notify('No message under the cursor', vim.log.levels.WARN)
+    return
+  end
+  local info = require('nvim-slack.api').get_user_info()
+  local utils = require('nvim-slack.utils')
+  local link = utils.message_permalink(info.workspace_url, channel, rec.ts, rec.thread_ts)
+  if link then
+    yank_text(link)
+    return
+  end
+  require('nvim-slack.api.chat').permalink(channel, tostring(rec.ts), function(url, err)
+    if type(url) ~= 'string' or url:find('[\r\n]', 1) or not utils.slack_message_link(url, 1) then
+      vim.notify('Could not copy the message link: ' .. tostring(err or 'failed'), vim.log.levels.ERROR)
+      return
+    end
+    yank_text(url)
   end)
 end
 
@@ -3613,9 +3654,12 @@ function M.send_message()
     return
   end
 
-  local chat = require('nvim-slack.api.chat')
+  if state.sending then
+    return
+  end
 
-  -- Silent sending
+  local chat = require('nvim-slack.api.chat')
+  local files_ui = require('nvim-slack.ui.files')
 
   local options = {}
   if state.thread_ts then
@@ -3625,10 +3669,33 @@ function M.send_message()
     options.thread_ts = state.thread_parent.thread_ts or state.thread_parent.ts
   end
 
+  local jobs = {}
+  if #images > 0 then
+    for _, image in ipairs(images) do
+      jobs[#jobs + 1] = files_ui.begin_upload({
+        name = image.filename,
+        total = #image.bytes,
+      })
+    end
+  else
+    jobs[1] = files_ui.begin_upload({
+      name = comment:gsub('%s+', ' '),
+      total = #comment,
+    })
+  end
+
+  state.sending = true
   local function sent(_, error)
+    state.sending = false
     if error then
+      for _, job in ipairs(jobs) do
+        files_ui.finish_upload(job, false, error)
+      end
       vim.notify('Failed to send message: ' .. error, vim.log.levels.ERROR)
       return
+    end
+    for _, job in ipairs(jobs) do
+      files_ui.finish_upload(job, true)
     end
 
     paste.reset()
@@ -3650,10 +3717,14 @@ function M.send_message()
   end
 
   if #images > 0 then
+    options.on_progress = function(index, sent_bytes)
+      files_ui.upload_bytes(jobs[index], sent_bytes)
+    end
     require('nvim-slack.api.files').upload(state.current_channel.id, comment, images, sent, options)
     return
   end
 
+  options.async = true
   chat.post_message(state.current_channel.id, comment, sent, options)
 end
 
